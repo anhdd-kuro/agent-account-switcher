@@ -44,7 +44,7 @@ extension AppDelegate {
                 return
             }
 
-            let switchResult = self.commands.runCodexAuth(["switch", query])
+            let switchResult = self.commands.switchCodexAccount(query)
             if switchResult.status != 0 {
                 DispatchQueue.main.async {
                     self.recordSwitch(from: previous, to: target, automatic: automatic, reason: "auth switch", result: "failed")
@@ -61,7 +61,7 @@ extension AppDelegate {
             guard verification.status == 0 else {
                 var rollbackMessage = "Verification failed: \(verification.output)"
                 if let previous {
-                    let rollback = self.commands.runCodexAuth(["switch", previous.email])
+                    let rollback = self.commands.switchCodexAccount(previous.email)
                     rollbackMessage += rollback.status == 0 ? "\nThe previous account was restored." : "\nRollback also failed: \(rollback.output)"
                 }
                 DispatchQueue.main.async {

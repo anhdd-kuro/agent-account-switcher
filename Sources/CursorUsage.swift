@@ -10,8 +10,8 @@ enum CursorUsageError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notSignedIn: return "Sign in to Cursor CLI — run cursor-agent login"
-        case .sessionExpired: return "Cursor session expired — reopen Cursor"
+        case .notSignedIn: return "Sign in to Cursor CLI with agent login"
+        case .sessionExpired: return "Cursor session expired. Run agent login again"
         case .http(let code): return "Cursor API returned \(code)"
         case .malformed: return "Unexpected Cursor response"
         }

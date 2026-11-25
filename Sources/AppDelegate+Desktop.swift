@@ -159,18 +159,9 @@ extension AppDelegate {
             }
 
             if let computerUseApp = ComputerUsePluginLocator.latestApp(homeDirectory: home) {
-                let codePathLine = "CODEX_CLI_PATH = \"\(DesktopApplication.resourcesPath)/codex\""
-                let servicePathLine = "SKY_CUA_SERVICE_PATH = \"\(computerUseApp.path)\""
-                let pattern = #"(?m)^SKY_CUA_SERVICE_PATH = ".*"$"#
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: config, range: NSRange(config.startIndex..., in: config)),
-                   let range = Range(match.range, in: config) {
-                    if config[range] != servicePathLine {
-                        config.replaceSubrange(range, with: servicePathLine)
-                        changed = true
-                    }
-                } else if config.contains(codePathLine) {
-                    config = config.replacingOccurrences(of: codePathLine, with: "\(servicePathLine)\n\(codePathLine)")
+                let updated = DesktopApplication.computerUseConfig(config, servicePath: computerUseApp.path)
+                if updated != config {
+                    config = updated
                     changed = true
                 }
             }

@@ -30,6 +30,7 @@ struct CodexTests {
         try testParsing(client)
         try testAccountFiles(store, root: root, accounts: accounts)
         try testAccessOnlyLiveAuth(root.appendingPathComponent("access-only"))
+        try testBundledCodexPath(root.appendingPathComponent("Resources"))
         testConfirmation()
         testPresentation()
         testPreferences()
@@ -154,6 +155,65 @@ struct CodexTests {
         expect(ResetConfirmation(previousCreditCount: nil, currentCreditCount: nil, receipt: receipt, usage: full).creditConfirmed, "receipt can confirm when previous count was unavailable")
         let partial = DirectUsageSnapshot(fiveHour: .init(remainingPercent: 99, resetAt: nil), weekly: .init(remainingPercent: 20, resetAt: nil))
         expect(!ResetConfirmation(previousCreditCount: 3, currentCreditCount: 2, receipt: receipt, usage: partial).usageConfirmed, "two-window reset needs weekly refill")
+    }
+
+    static func testBundledCodexPath(_ resources: URL) throws {
+        func install(_ relativePath: String, permissions: Int = 0o755) throws -> String {
+            let executable = resources.appendingPathComponent(relativePath)
+            try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: executable.path)
+            return executable.path
+        }
+        func resolve() -> String? { DesktopApplication.bundledCodexPath(in: resources.path) }
+        expect(resolve() == nil, "missing bundles fall back to the normal CLI lookup")
+        let legacy = try install("codex")
+        expect(resolve() == legacy, "legacy ChatGPT bundles still work")
+        let commands = CodexCommands()
+        let legacyPath = commands.augmentedPath(from: nil, desktopResources: resources.path)
+        expect(legacyPath.split(separator: ":").filter { $0 == resources.path }.count == 1, "legacy resources appear once on PATH")
+        let nested = try install("codex-cli/CodexCLI.app/Contents/MacOS/codex")
+        expect(resolve() == nested, "the nested CLI is used when no launcher exists")
+        let launcher = try install("codex-cli/bin/codex", permissions: 0o644)
+        expect(resolve() == nested, "a non-executable launcher is ignored")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher)
+        expect(resolve() == launcher, "the desktop CLI launcher takes priority")
+        let path = commands.augmentedPath(from: nil, desktopResources: resources.path)
+        expect(path.hasPrefix("\(resources.path)/codex-cli/bin:"), "PATH resolves the bundled CLI launcher first")
+        try FileManager.default.removeItem(atPath: legacy)
+        testComputerUseConfig(resources.path)
+    }
+
+    static func testComputerUseConfig(_ resources: String) {
+        let legacy = "\(resources)/codex"
+        let launcher = "\(resources)/codex-cli/bin/codex"
+        let nested = "\(resources)/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+        let service = "/fixture/Codex Computer Use.app"
+        func update(_ config: String) -> String {
+            DesktopApplication.computerUseConfig(config, servicePath: service, resources: resources)
+        }
+        let serviceLine = "SKY_CUA_SERVICE_PATH = \"\(service)\""
+        let firstLine = "CODEX_CLI_PATH = \"\(legacy)\" # keep comment"
+        expect(update(firstLine) == "\(serviceLine)\nCODEX_CLI_PATH = \"\(launcher)\" # keep comment",
+               "stale path on the first line is repaired without dropping its comment")
+        let header = "[mcp_servers.node_repl.env]\r\n"
+        let config = "\(header)\tCODEX_CLI_PATH  = \"\(legacy)\"\r\n"
+        let expected = "\(header)\t\(serviceLine)\r\n\tCODEX_CLI_PATH  = \"\(launcher)\"\r\n"
+        expect(update(config) == expected, "repair preserves indentation and CRLF")
+        expect(update(String(config.dropLast())) == String(expected.dropLast()), "an unterminated final line inherits CRLF")
+        expect(update(expected) == expected, "repair is idempotent")
+        let otherEnv = "[mcp_servers.other.env]\r\n\tCODEX_CLI_PATH = \"\(legacy)\"\r\n\tSKY_CUA_SERVICE_PATH = \"/fixture/unrelated.app\"\r\n"
+        expect(update(otherEnv + config) == otherEnv + expected, "repair only changes the node_repl table")
+        expect(update(config + otherEnv) == expected + otherEnv, "repair inserts the service before a later unrelated table")
+        expect(update(otherEnv) == otherEnv, "root fallback stops at the first table")
+        let mixedHeader = "# prior CRLF\r\n[mcp_servers.node_repl.env]\n"
+        expect(update(mixedHeader + firstLine) == mixedHeader + "\(serviceLine)\nCODEX_CLI_PATH = \"\(launcher)\" # keep comment",
+               "an unterminated line uses its local section's newline")
+        let existing = "  SKY_CUA_SERVICE_PATH = \"/fixture/old.app\"\n  CODEX_CLI_PATH = \"\(nested)\""
+        expect(update(existing) == "  \(serviceLine)\n  CODEX_CLI_PATH = \"\(nested)\"",
+               "repair updates the existing service and preserves a working CLI")
+        let custom = "CODEX_CLI_PATH = \"/custom/codex\""
+        expect(update(custom) == custom, "repair leaves a custom CLI path alone")
     }
 
     static func testPresentation() {

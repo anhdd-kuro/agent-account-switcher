@@ -15,6 +15,16 @@ final class CodexCommands {
         return result
     }
 
+    func switchCodexAccount(_ query: String) -> CommandResult {
+        let help = runCodexAuth(["switch", "--help"])
+        var arguments = ["switch", query]
+        // The app verifies or rolls back the account before relaunching ChatGPT.
+        if help.status == 0, help.output.contains("--no-restart-daemon") {
+            arguments.append("--no-restart-daemon")
+        }
+        return runCodexAuth(arguments)
+    }
+
     func codexAuthPath() -> String? {
         codexAuthPathLock.lock()
         let cached = cachedCodexAuthPath
@@ -77,8 +87,7 @@ final class CodexCommands {
         if FileManager.default.isExecutableFile(atPath: bundledNode) {
             environment["CODEX_AUTH_NODE_EXECUTABLE"] = bundledNode
         }
-        let bundledCodex = "\(DesktopApplication.resourcesPath)/codex"
-        if FileManager.default.isExecutableFile(atPath: bundledCodex) {
+        if let bundledCodex = DesktopApplication.bundledCodexPath() {
             environment["CODEX_CLI_PATH"] = bundledCodex
         }
         return ProcessRunner.run(executable, args, environment: environment, timeout: commandTimeout(for: executable, arguments: args))
@@ -99,7 +108,7 @@ final class CodexCommands {
         return environment
     }
 
-    func augmentedPath(from currentPath: String?) -> String {
+    func augmentedPath(from currentPath: String?, desktopResources: String = DesktopApplication.resourcesPath) -> String {
         let home = NSHomeDirectory()
         let candidates = [
             "\(home)/.local/bin",
@@ -114,7 +123,11 @@ final class CodexCommands {
         var seen = Set<String>()
         var parts: [String] = []
         let nodeBins = nodeBinDirectories.map(\.path)
-        for path in [DesktopApplication.resourcesPath] + nodeBins + candidates + (currentPath?.split(separator: ":").map(String.init) ?? []) {
+        var desktopPaths = [desktopResources]
+        if let bundledCodex = DesktopApplication.bundledCodexPath(in: desktopResources) {
+            desktopPaths.insert(URL(fileURLWithPath: bundledCodex).deletingLastPathComponent().path, at: 0)
+        }
+        for path in desktopPaths + nodeBins + candidates + (currentPath?.split(separator: ":").map(String.init) ?? []) {
             guard !path.isEmpty, !seen.contains(path) else { continue }
             seen.insert(path)
             parts.append(path)
@@ -129,8 +142,7 @@ final class CodexCommands {
         if FileManager.default.isExecutableFile(atPath: bundledNode) {
             commands.append("export CODEX_AUTH_NODE_EXECUTABLE=\(Self.shellEscaped(bundledNode))")
         }
-        let bundledCodex = "\(DesktopApplication.resourcesPath)/codex"
-        if FileManager.default.isExecutableFile(atPath: bundledCodex) {
+        if let bundledCodex = DesktopApplication.bundledCodexPath() {
             commands.append("export CODEX_CLI_PATH=\(Self.shellEscaped(bundledCodex))")
         }
         return commands.joined(separator: "; ")

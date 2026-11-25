@@ -10,6 +10,7 @@ struct AnalyticsTests {
         try oversizedRecords()
         try compressedRecords()
         snapshotAndPricing()
+        bundledModelPricing()
         print("Analytics tests passed")
     }
 
@@ -252,5 +253,18 @@ struct AnalyticsTests {
         saturated.add(AnalyticsCounts(fields: [10, 0, 0, 0, 0, 10]))
         expect(saturated.input == .max && saturated.total == .max, "large token aggregates must saturate")
         expect(AnalyticsClaudeParser.normalize(["input_tokens": NSNumber(value: 1e100), "output_tokens": 2]).total == 2, "hostile token counts must be rejected before integer conversion")
+    }
+
+    private static func bundledModelPricing() {
+        let pricing = AnalyticsPricing.shared
+        let astra = AnalyticsRates(["input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10,
+                                    "priority_multiplier": 2, "ultrafast_multiplier": 3])
+        let sol = AnalyticsRates(["input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5,
+                                  "priority_multiplier": 2, "ultrafast_multiplier": 3])
+        let fable = AnalyticsRates(["input": 8, "output": 40, "cache_read": 0.2, "cache_write": 10])
+        expect(pricing.rates(model: "gpt-6.2-astra", source: .codex) == astra, "GPT-6.2 Astra uses its own pricing")
+        expect(pricing.rates(model: "gpt-6.2-sol", source: .codex) == sol, "GPT-6.2 Sol uses its own pricing")
+        expect(pricing.rates(model: "claude-fable-5-2", source: .claude) == fable, "Fable 5.2 does not inherit Fable 5 pricing")
+        expect(pricing.rates(model: "claude-fable-5.2", source: .claude) == fable, "the dotted Fable 5.2 alias has the same pricing")
     }
 }
