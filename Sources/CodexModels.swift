@@ -53,6 +53,12 @@ struct ResetCreditsSnapshot: Equatable {
     let credits: [ResetCredit]
     let lastUpdatedText: String
     let lastError: String?
+    var needsLogin = false
+
+    static let loginRequired = Self(
+        availableCount: nil, credits: [], lastUpdatedText: "never",
+        lastError: "Sign-in required", needsLogin: true
+    )
 
     var availableCredits: [ResetCredit] {
         credits.filter { $0.status.lowercased() == "available" }
@@ -91,6 +97,7 @@ struct ResetVerificationOutcome {
 
 enum ResetCreditsFetchResult {
     case success(ResetCreditsSnapshot)
+    case loginRequired
     case failure(String)
 }
 

@@ -11,7 +11,8 @@ final class AccountFloatingPanel: NSPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var limitResetWatcher = LimitResetWatcher()
-    let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    // Helper invocations exit before configuring the menu bar.
+    lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var accountPanel: NSPanel?
     var accountPanelMode: AccountPanelMode = .usage
     let timerTickInterval: TimeInterval = 5
@@ -70,12 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var notifiedAutoSwitchPauseKeys = Set<String>()
     var pendingResumeWorkItems: [String: DispatchWorkItem] = [:]
     var savedClipboardString: String?
-    weak var accountLabelDialogField: NSTextField?
-    weak var accountLabelDialogPopup: NSPopUpButton?
+    weak var accountLabelField: NSTextField?
+    var settingsPopover: NSPopover?
     var notificationHealthTitle = "Checking"
-    var notificationHealthColor = NSColor.systemOrange
+    var notificationHealthTone = PanelTheme.Tone.orange
     var updateHealthTitle = "Check"
-    var updateHealthColor = NSColor.systemOrange
+    var updateHealthTone = PanelTheme.Tone.orange
     var resetCreditsByEmail: [String: ResetCreditsSnapshot] = [:]
     let codexAuthStore = CodexAuthStore()
     lazy var codex = CodexClient(authStore: codexAuthStore)
@@ -360,15 +361,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return "stale \(minutes)m"
         }
         return "stale \(minutes / 60)h"
-    }
-
-    func refreshHealthColor() -> NSColor {
-        if isRefreshing { return .systemOrange }
-        guard let lastUpdatedAt else { return .systemRed }
-        let elapsed = Date().timeIntervalSince(lastUpdatedAt)
-        if elapsed < 60 { return .systemGreen }
-        if elapsed < 600 { return .systemOrange }
-        return .systemRed
     }
 
     @objc func refreshNow() {

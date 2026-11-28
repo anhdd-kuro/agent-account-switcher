@@ -11,6 +11,11 @@ final class AccountSwitcherPanelView: NSView {
     let state: AccountPanelState
     let actions: AccountPanelActions
     private var bodyScrollView: NSScrollView?
+    var bodyScrollOffset: NSPoint { bodyScrollView?.contentView.bounds.origin ?? .zero }
+    private var isTrackingMoreMenu = false
+    private var moreMenuSelection: SettingsPanelAction?
+    private weak var settingsPopover: NSPopover?
+    var keepsInteractionAnchor: Bool { isTrackingMoreMenu || settingsPopover != nil }
     private static var analyticsBreakdown: AnalyticsBreakdownMode = .daily
 
     init(state: AccountPanelState, actions: AccountPanelActions) {
@@ -48,8 +53,17 @@ final class AccountSwitcherPanelView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if builtForDark != theme.isDark {
-            build()
+        refreshAppearanceIfNeeded()
+    }
+
+    func setSettingsPopover(_ popover: NSPopover?) {
+        settingsPopover = popover
+        refreshAppearanceIfNeeded()
+    }
+
+    private func refreshAppearanceIfNeeded() {
+        if !keepsInteractionAnchor, builtForDark != theme.isDark {
+            rebuildKeepingScroll()
         }
     }
 
@@ -213,6 +227,8 @@ final class AccountSwitcherPanelView: NSView {
     }
 
     @objc private func showMoreMenu(_ sender: NSButton) {
+        isTrackingMoreMenu = true
+        moreMenuSelection = nil
         let menu = NSMenu()
         func add(_ title: String, _ action: SettingsPanelAction) {
             let item = NSMenuItem(title: title, action: #selector(moreMenuItemChosen(_:)), keyEquivalent: "")
@@ -234,11 +250,20 @@ final class AccountSwitcherPanelView: NSView {
         quit.target = self
         menu.addItem(quit)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let selection = self.moreMenuSelection {
+                self.actions.performSettingsAction(selection, from: sender)
+            }
+            self.moreMenuSelection = nil
+            self.isTrackingMoreMenu = false
+            self.refreshAppearanceIfNeeded()
+            self.actions.panelInteractionEnded()
+        }
     }
 
     @objc private func moreMenuItemChosen(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let action = SettingsPanelAction(rawValue: raw) else { return }
-        actions.performSettingsAction(action)
+        moreMenuSelection = (sender.representedObject as? String).flatMap(SettingsPanelAction.init(rawValue:))
     }
 
     @objc private func quitPressed() {
@@ -259,9 +284,9 @@ final class AccountSwitcherPanelView: NSView {
         switch state.mode {
         case .usage:
             let autoTitle = state.autoSwitchMode == .off ? "Auto-switch off" : autoSwitchFooterText()
-            let auto = GlassButton(title: autoTitle, style: .text(theme.secondaryText), theme: theme, height: 22, fontSize: 11) { [weak self] in
-                self?.actions.performSettingsAction(.editAutoSwitch)
-            }
+            let auto = GlassButton(title: autoTitle, style: .text(theme.secondaryText), theme: theme, height: 22, fontSize: 11, onPressFrom: { [weak self] button in
+                self?.actions.performSettingsAction(.editAutoSwitch, from: button)
+            })
             auto.toolTip = "Change automatic switching"
             rightEdge -= auto.frame.width + 6
             view.place(auto, x: rightEdge, y: 13)
@@ -312,20 +337,22 @@ final class AccountSwitcherPanelView: NSView {
         ).build(into: body)
     }
     private func rebuildKeepingScroll() {
-        let offset = bodyScrollView?.contentView.bounds.origin ?? .zero
+        let offset = bodyScrollOffset
         let oldHeight = frame.height
         build()
-        if let restored = bodyScrollView,
-           let document = restored.documentView {
-            let maxY = max(0, document.frame.height - restored.contentView.bounds.height)
-            restored.contentView.scroll(to: NSPoint(x: 0, y: min(offset.y, maxY)))
-            restored.reflectScrolledClipView(restored.contentView)
-        }
+        restoreBodyScroll(to: offset)
         guard let window, frame.height != oldHeight else { return }
         var windowFrame = window.frame
         windowFrame.origin.y += windowFrame.height - frame.height
         windowFrame.size.height = frame.height
         window.setFrame(windowFrame, display: true)
+    }
+
+    func restoreBodyScroll(to offset: NSPoint) {
+        guard let scroll = bodyScrollView, let document = scroll.documentView else { return }
+        let maxY = max(0, document.frame.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(offset.y, maxY)))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
 }

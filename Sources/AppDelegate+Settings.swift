@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 extension AppDelegate {
-    func handleSettingsPanelAction(_ action: SettingsPanelAction) {
+    func handleSettingsPanelAction(_ action: SettingsPanelAction, from anchor: NSView? = nil) {
         switch action {
         case .usageView:
             clearArmedSwitch()
@@ -26,9 +26,9 @@ extension AppDelegate {
         case .addDeviceAccount:
             addAccountDeviceCode()
         case .editLabels:
-            showAccountDisplayLabelsDialog()
+            showAccountLabelEditor(email: nil, from: anchor)
         case .removeAccount:
-            showRemoveAccountDialog()
+            showRemoveAccountConfirmation(from: anchor)
         case .usageWeekly:
             preferences.usageMode = .weekly
             refreshUI()
@@ -78,27 +78,27 @@ extension AppDelegate {
         case .toggleUsageReminder:
             toggleUsageReminder()
         case .editUsageReminder:
-            showUsageReminderDialog()
+            showUsageReminderEditor(from: anchor)
         case .toggleAutoSwitch:
             toggleAutoSwitch()
         case .editAutoSwitch:
-            showAutoSwitchDialog()
+            showAutoSwitchEditor(from: anchor)
         case .editAutoResume:
-            showAutoResumeDialog()
+            showAutoResumeEditor(from: anchor)
         case .toggleConfirmSwitch:
             toggleConfirmBeforeSwitching()
         case .toggleProtectCodex:
             toggleProtectFrontmostCodex()
         case .editRefresh:
-            showRefreshSettingsDialog()
+            showRefreshSettingsEditor(from: anchor)
         case .forceRefresh:
             refreshNow()
         case .checkUpdates:
-            checkForUpdates(showResult: true)
+            checkForUpdates(from: anchor)
         case .cleanBackups:
             cleanAccountBackups()
         case .diagnostics:
-            showDiagnostics()
+            showDiagnostics(from: anchor)
         case .quit:
             NSApp.terminate(nil)
         }
@@ -156,209 +156,130 @@ extension AppDelegate {
     }
 
     func settingsRow(label: String, control: NSView) -> NSView {
-        let labelView = NSTextField(labelWithString: label)
-        labelView.frame = NSRect(x: 0, y: 0, width: 110, height: 24)
-        let row = NSStackView(views: [labelView, control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.frame = NSRect(x: 0, y: 0, width: 250, height: 26)
+        let row = FlippedContainerView(frame: NSRect(x: 0, y: 0, width: 90 + control.frame.width, height: 26))
+        let caption = NSTextField(labelWithString: label)
+        caption.font = .systemFont(ofSize: 12)
+        caption.sizeToFit()
+        row.place(caption, x: 0, y: (26 - caption.frame.height) / 2, width: 82)
+        control.setAccessibilityLabel(label)
+        row.place(control, x: 90, y: (26 - control.frame.height) / 2)
         return row
     }
 
-    @objc func showAccountDisplayLabelsDialog() {
-        showAccountDisplayLabelsDialogForAccount(nil)
-    }
-
-    func showAccountDisplayLabelsDialogForAccount(_ preferredEmail: String?) {
+    func showAccountLabelEditor(email: String?, from anchor: NSView?) {
         guard !accounts.isEmpty else { return }
-        let popup = accountPopup(width: 300)
-        if let preferredEmail,
-           let preferredAccount = accounts.first(where: { $0.email.caseInsensitiveCompare(preferredEmail) == .orderedSame }) {
-            popup.selectItem(withTitle: "\(toolbarLabel(for: preferredAccount))  \(preferences.compactEmail(preferredAccount.email))")
-        }
-        accountLabelDialogPopup = popup
-        let selectedEmail = selectedAccountEmail(from: popup)
-        let selectedAccount = selectedEmail.flatMap { email in accounts.first(where: { $0.email == email }) }
-        popup.target = self
-        popup.action = #selector(accountLabelPopupChanged(_:))
+        let popup = email == nil ? accountPopup(width: 292) : nil
+        let selected = email ?? popup.flatMap(selectedAccountEmail(from:))
+        guard let selected, let account = accounts.first(where: { $0.email == selected }) else { return }
 
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        accountLabelDialogField = field
-        if let selectedAccount {
-            field.stringValue = preferences.displayLabel(for: selectedAccount)
-            field.placeholderString = preferences.defaultLabel(forEmail: selectedAccount.email)
-        } else {
-            field.placeholderString = "A"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 292, height: 24))
+        field.setAccessibilityLabel("Account display label")
+        field.stringValue = preferences.displayLabel(for: account)
+        field.placeholderString = preferences.defaultLabel(forEmail: account.email)
+        accountLabelField = field
+        popup?.target = self
+        popup?.action = #selector(accountLabelPopupChanged(_:))
+        func selectedEmail() -> String {
+            (popup?.selectedItem?.representedObject as? String) ?? selected
         }
 
-        let stack = NSStackView(views: [popup, field])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 58)
-
-        let alert = NSAlert()
-        alert.messageText = "Account display label"
-        alert.informativeText = "Choose an account and set a label up to four characters. Leave it blank to clear the custom label."
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel")
-
-        let response = alert.runAbovePanel()
-        guard let email = selectedAccountEmail(from: popup) else { return }
-        if response == .alertFirstButtonReturn {
+        showSettingsPopover(from: anchor, title: "Account display label", rows: [popup, field].compactMap { $0 },
+                            extra: (title: "Clear", run: { [weak self] in
+            self?.preferences.clearCustomLabel(forEmail: selectedEmail())
+            self?.refreshUI()
+            self?.dismissSettingsPopover()
+        })) { [weak self] in
+            guard let self else { return nil }
+            let email = selectedEmail()
             let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if value.isEmpty {
-                preferences.clearCustomLabel(forEmail: email)
+                self.preferences.clearCustomLabel(forEmail: email)
             } else {
-                preferences.setCustomLabel(preferences.limitedLabel(value), forEmail: email)
+                self.preferences.setCustomLabel(self.preferences.limitedLabel(value), forEmail: email)
             }
-            refreshUI()
-        } else if response == .alertSecondButtonReturn {
-            preferences.clearCustomLabel(forEmail: email)
-            refreshUI()
+            self.refreshUI()
+            return nil
         }
-        accountLabelDialogField = nil
-        accountLabelDialogPopup = nil
     }
 
     @objc func accountLabelPopupChanged(_ sender: NSPopUpButton) {
-        guard let field = accountLabelDialogField,
+        guard let field = accountLabelField,
               let email = selectedAccountEmail(from: sender),
               let account = accounts.first(where: { $0.email == email }) else { return }
         field.stringValue = preferences.displayLabel(for: account)
         field.placeholderString = preferences.defaultLabel(forEmail: account.email)
     }
 
-    @objc func showRemoveAccountDialog() {
+    func showRemoveAccountConfirmation(from anchor: NSView?) {
         guard !accounts.isEmpty else { return }
-        let popup = accountPopup(width: 320)
-        let alert = NSAlert()
-        alert.messageText = "Remove account?"
-        alert.informativeText = "Remove the selected account from codex-auth switching."
-        alert.alertStyle = .warning
-        alert.accessoryView = popup
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
-
-        if alert.runAbovePanel() == .alertFirstButtonReturn,
-           let email = selectedAccountEmail(from: popup) {
-            runAccountMaintenance(title: "Removing account", args: ["remove", email])
+        let popup = accountPopup(width: 292)
+        popup.setAccessibilityLabel("Account to remove")
+        showSettingsPopover(from: anchor, title: "Remove saved Codex account?", rows: [popup], primary: "Remove", destructive: true) { [weak self] in
+            guard let self, let email = self.selectedAccountEmail(from: popup) else { return nil }
+            self.runAccountMaintenance(title: "Removing account", args: ["remove", email])
+            return nil
         }
     }
 
-    func confirmLogoutAccount(_ email: String) {
-        guard let account = accounts.first(where: { $0.email == email }) else { return }
-
-        let alert = NSAlert()
-        alert.messageText = "Log out of this account?"
-        alert.informativeText = "This removes \(account.email) from AI Account Switcher on this Mac. You can add it again later by signing in."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Log out")
-        alert.addButton(withTitle: "Cancel")
-
-        if alert.runAbovePanel() == .alertFirstButtonReturn {
-            runAccountMaintenance(title: "Logging out", args: ["remove", email])
+    func confirmLogoutAccount(_ email: String, from anchor: NSView) {
+        guard accounts.contains(where: { $0.email == email }) else { return }
+        let accountLabel = settingsPopoverMessage("Remove the saved Codex login for \(email) from this Mac?", width: 292)
+        showSettingsPopover(from: anchor, title: "Log out of this account?", rows: [accountLabel], primary: "Log Out", destructive: true) { [weak self] in
+            self?.runAccountMaintenance(title: "Logging out", args: ["remove", email])
+            return nil
         }
     }
 
-    @objc func showUsageReminderDialog() {
+    func showUsageReminderEditor(from anchor: NSView?) {
         let notifyCheck = NSButton(checkboxWithTitle: "Notify on low usage", target: nil, action: nil)
         notifyCheck.state = preferences.remindersEnabled ? .on : .off
+        notifyCheck.sizeToFit()
 
-        let notifyField = NSTextField(frame: NSRect(x: 0, y: 0, width: 70, height: 24))
-        notifyField.stringValue = "\(preferences.reminderThreshold)"
-
-        let notifyRow = settingsRow(label: "Notify %", control: notifyField)
-        let stack = NSStackView(views: [notifyCheck, notifyRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 320, height: 58)
-
-        let alert = NSAlert()
-        alert.messageText = "Usage reminder"
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Test")
-        alert.addButton(withTitle: "Cancel")
-
-        let response = alert.runAbovePanel()
-        if response == .alertSecondButtonReturn {
-            testUsageReminder()
-            return
+        let notifyField = thresholdField(preferences.reminderThreshold)
+        showSettingsPopover(from: anchor, title: "Usage reminder", rows: [notifyCheck, settingsRow(label: "Threshold %", control: notifyField)],
+                            extra: (title: "Test", run: { [weak self, weak anchor] in self?.testUsageReminder(from: anchor) })) { [weak self] in
+            guard let self else { return nil }
+            guard let percent = self.thresholdValue(notifyField) else { return "Enter a percentage from 1 to 99." }
+            self.preferences.remindersEnabled = notifyCheck.state == .on
+            self.preferences.reminderThreshold = percent
+            if self.preferences.remindersEnabled { self.configureNotifications() }
+            self.checkUsageReminder()
+            return nil
         }
-        guard response == .alertFirstButtonReturn else { return }
-
-        let notifyValue = Int(notifyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard let notifyValue, (1...99).contains(notifyValue) else {
-            showAlert(title: "Invalid percentage", message: "Enter a number from 1 to 99.")
-            return
-        }
-
-        preferences.remindersEnabled = notifyCheck.state == .on
-        preferences.reminderThreshold = notifyValue
-        if preferences.remindersEnabled {
-            configureNotifications()
-        }
-        checkUsageReminder()
-        refreshUI()
     }
 
-    @objc func showAutoSwitchDialog() {
-        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 26), pullsDown: false)
+    func showAutoSwitchEditor(from anchor: NSView?) {
+        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 202, height: 26), pullsDown: false)
         addPopupItem(to: modePopup, title: "Off", representedObject: AutoSwitchMode.off.rawValue)
         addPopupItem(to: modePopup, title: "Ask at threshold", representedObject: AutoSwitchMode.ask.rawValue)
         addPopupItem(to: modePopup, title: "Switch at threshold", representedObject: AutoSwitchMode.threshold.rawValue)
         addPopupItem(to: modePopup, title: "Ask at 0%", representedObject: AutoSwitchMode.zero.rawValue)
         selectPopupItem(modePopup, representedObject: preferences.autoSwitchMode.rawValue)
 
-        let thresholdField = NSTextField(frame: NSRect(x: 0, y: 0, width: 70, height: 24))
-        thresholdField.stringValue = "\(preferences.autoSwitchThreshold)"
-
+        let threshold = thresholdField(preferences.autoSwitchThreshold)
         let protectCheck = NSButton(checkboxWithTitle: "Pause while Codex is frontmost", target: nil, action: nil)
         protectCheck.state = preferences.protectFrontmostCodex ? .on : .off
-
-        let stack = NSStackView(views: [
-            settingsRow(label: "Mode", control: modePopup),
-            settingsRow(label: "Switch %", control: thresholdField),
-            protectCheck
-        ])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 340, height: 96)
-
-        let alert = NSAlert()
-        alert.messageText = "Auto switch"
-        alert.informativeText = "Choose whether the switcher asks first or changes accounts automatically when 5-hour usage is low. At 0%, it asks so Codex can finish any running task."
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-
-        guard alert.runAbovePanel() == .alertFirstButtonReturn else { return }
-        let switchValue = Int(thresholdField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard let switchValue, (1...99).contains(switchValue) else {
-            showAlert(title: "Invalid percentage", message: "Enter a number from 1 to 99.")
-            return
+        protectCheck.sizeToFit()
+        let rows = [settingsRow(label: "Mode", control: modePopup), settingsRow(label: "Threshold %", control: threshold), protectCheck]
+        showSettingsPopover(from: anchor, title: "Auto-switch", rows: rows) { [weak self] in
+            guard let self else { return nil }
+            guard let percent = self.thresholdValue(threshold) else { return "Enter a percentage from 1 to 99." }
+            if let raw = modePopup.selectedItem?.representedObject as? String, let mode = AutoSwitchMode(rawValue: raw) {
+                self.preferences.autoSwitchMode = mode
+            }
+            self.preferences.autoSwitchThreshold = percent
+            self.preferences.protectFrontmostCodex = protectCheck.state == .on
+            self.notifiedAutoSwitchPauseKeys.removeAll()
+            if self.preferences.autoSwitchEnabled {
+                self.configureNotifications()
+                self.checkAutoSwitch()
+            }
+            return nil
         }
-        if let rawValue = modePopup.selectedItem?.representedObject as? String,
-           let mode = AutoSwitchMode(rawValue: rawValue) {
-            preferences.autoSwitchMode = mode
-        }
-        preferences.autoSwitchThreshold = switchValue
-        preferences.protectFrontmostCodex = protectCheck.state == .on
-        notifiedAutoSwitchPauseKeys.removeAll()
-        if preferences.autoSwitchEnabled {
-            configureNotifications()
-            checkAutoSwitch()
-        }
-        refreshUI()
     }
 
-    @objc func showAutoResumeDialog() {
-        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26), pullsDown: false)
+    func showAutoResumeEditor(from anchor: NSView?) {
+        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 202, height: 26), pullsDown: false)
         addPopupItem(to: modePopup, title: "Off", representedObject: AutoResumeMode.off.rawValue)
         addPopupItem(to: modePopup, title: "Ask first", representedObject: AutoResumeMode.ask.rawValue)
         addPopupItem(to: modePopup, title: "Auto after 5s idle", representedObject: AutoResumeMode.idle5.rawValue)
@@ -366,63 +287,47 @@ extension AppDelegate {
         addPopupItem(to: modePopup, title: "Always auto-resume", representedObject: AutoResumeMode.always.rawValue)
         selectPopupItem(modePopup, representedObject: preferences.autoResumeMode.rawValue)
 
-        let promptField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        promptField.stringValue = preferences.autoResumePrompt
-
-        let stack = NSStackView(views: [
-            settingsRow(label: "Mode", control: modePopup),
-            settingsRow(label: "Prompt", control: promptField)
-        ])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 380, height: 62)
-
-        let alert = NSAlert()
-        alert.messageText = "Auto resume"
-        alert.informativeText = "After a successful account switch, the app can copy or paste a short prompt into Codex. Automatic paste requires Accessibility permission and only runs when Codex is frontmost."
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-
-        guard alert.runAbovePanel() == .alertFirstButtonReturn else { return }
-        if let rawValue = modePopup.selectedItem?.representedObject as? String,
-           let mode = AutoResumeMode(rawValue: rawValue) {
-            preferences.autoResumeMode = mode
+        let prompt = NSTextField(frame: NSRect(x: 0, y: 0, width: 202, height: 24))
+        prompt.stringValue = preferences.autoResumePrompt
+        let rows = [settingsRow(label: "Mode", control: modePopup), settingsRow(label: "Prompt", control: prompt)]
+        showSettingsPopover(from: anchor, title: "Auto-resume", rows: rows) { [weak self] in
+            guard let self else { return nil }
+            if let raw = modePopup.selectedItem?.representedObject as? String, let mode = AutoResumeMode(rawValue: raw) {
+                self.preferences.autoResumeMode = mode
+            }
+            self.preferences.autoResumePrompt = prompt.stringValue
+            if self.preferences.autoResumeMode != .off { self.configureNotifications() }
+            return nil
         }
-        preferences.autoResumePrompt = promptField.stringValue
-        if preferences.autoResumeMode != .off {
-            configureNotifications()
-        }
-        refreshUI()
     }
 
-    @objc func showRefreshSettingsDialog() {
-        let activePopup = refreshIntervalPopup(width: 120, values: [5, 15, 30, 60], selected: preferences.activeRefreshInterval)
-        let idlePopup = refreshIntervalPopup(width: 120, values: [15, 30, 60], selected: preferences.idleRefreshInterval)
-        let stack = NSStackView(views: [
-            settingsRow(label: "Codex active", control: activePopup),
-            settingsRow(label: "Idle", control: idlePopup)
-        ])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 260, height: 62)
-
-        let alert = NSAlert()
-        alert.messageText = "Refresh settings"
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-
-        if alert.runAbovePanel() == .alertFirstButtonReturn,
-           let active = activePopup.selectedItem?.representedObject as? Int,
-           let idle = idlePopup.selectedItem?.representedObject as? Int {
-            preferences.activeRefreshInterval = active
-            preferences.idleRefreshInterval = idle
-            refreshUI()
+    func showRefreshSettingsEditor(from anchor: NSView?) {
+        let active = refreshIntervalPopup(width: 120, values: [5, 15, 30, 60], selected: preferences.activeRefreshInterval)
+        let idle = refreshIntervalPopup(width: 120, values: [15, 30, 60], selected: preferences.idleRefreshInterval)
+        let rows = [settingsRow(label: "Codex active", control: active), settingsRow(label: "Idle", control: idle)]
+        showSettingsPopover(from: anchor, title: "Refresh rate", rows: rows) { [weak self] in
+            guard let active = active.selectedItem?.representedObject as? Int,
+                  let idle = idle.selectedItem?.representedObject as? Int else { return "Choose both refresh intervals." }
+            self?.preferences.activeRefreshInterval = active
+            self?.preferences.idleRefreshInterval = idle
+            return nil
         }
+    }
+
+    private func thresholdField(_ percent: Int) -> NSTextField {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 70, height: 24))
+        field.stringValue = String(percent)
+        return field
+    }
+
+    private func thresholdValue(_ field: NSTextField) -> Int? {
+        guard let value = Int(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...99).contains(value) else { return nil }
+        return value
     }
 
     @objc func addAccountBrowser() {
+        guard !isRedeemingReset else { return }
         runAccountMaintenance(title: "Adding account", args: ["login"], restartAfterSuccess: true)
     }
 
@@ -476,15 +381,26 @@ extension AppDelegate {
         refreshUI()
     }
 
-    @objc func testUsageReminder() {
+    func testUsageReminder(from anchor: NSView?) {
+        let message = settingsPopoverMessage("Sending test notification…", width: 292)
+        let pending = showSettingsPopover(from: anchor, title: "Usage reminder", rows: [message], primary: nil, cancel: "Close")
+        let completion: (String?) -> Void = { [weak self, weak anchor, weak pending] error in
+            guard let self, let pending, pending === self.settingsPopover, pending.isShown else { return }
+            let result = self.settingsPopoverMessage(error ?? "Test notification sent.", width: 292)
+            self.showSettingsPopover(from: anchor, title: "Usage reminder", rows: [result],
+                                     primary: error == nil ? nil : "Open Settings", cancel: "Close") { [weak self] in
+                self?.openNotificationSettings()
+                return nil
+            }
+        }
         if let active = accounts.first(where: { $0.isActive }) {
-            sendUsageReminder(account: active, metric: "5hr", percent: active.fiveHourRemaining ?? preferences.reminderThreshold, reportResult: true)
+            sendUsageReminder(account: active, metric: "5hr", percent: active.fiveHourRemaining ?? preferences.reminderThreshold, completion: completion)
         } else {
             sendNotification(
                 title: "Codex usage reminder",
                 subtitle: "No active account",
                 body: "Open the switcher after adding a Codex account.",
-                reportResult: true
+                completion: completion
             )
         }
     }
@@ -504,5 +420,60 @@ extension AppDelegate {
             showAlert(title: "Launch at Login failed", message: error.localizedDescription)
         }
         refreshUI()
+    }
+}
+
+extension AppDelegate: NSPopoverDelegate {
+    @discardableResult
+    func showSettingsPopover(from anchor: NSView?, title: String, width: CGFloat = 320, rows: [NSView],
+                             primary: String? = "Save", cancel: String = "Cancel",
+                             extra: (title: String, run: () -> Void)? = nil, destructive: Bool = false,
+                             submit: @escaping () -> String? = { nil }) -> NSPopover? {
+        guard let anchor, let window = anchor.window, window === accountPanel, window.isVisible else { return nil }
+        let theme = PanelTheme.current(for: anchor.effectiveAppearance)
+        let content = SettingsPopoverContent(title: title, width: width, rows: rows, primary: primary, cancel: cancel,
+                                             extra: extra, destructive: destructive, theme: theme, submit: submit)
+        let popover = NSPopover()
+        popover.behavior = .semitransient
+        popover.appearance = anchor.effectiveAppearance
+        popover.delegate = self
+        popover.contentViewController = content
+        popover.contentSize = content.preferredContentSize
+        content.close = { [weak self, weak popover] in
+            guard let self, let popover, popover === self.settingsPopover else { return }
+            self.dismissSettingsPopover()
+        }
+        content.resize = { [weak popover] in popover?.contentSize = $0 }
+
+        let previous = settingsPopover
+        settingsPopover = popover
+        currentAccountPanelView?.setSettingsPopover(popover)
+        previous?.close()
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        if !popover.isShown { dismissSettingsPopover() }
+        return popover.isShown ? popover : nil
+    }
+
+    func settingsPopoverMessage(_ text: String, width: CGFloat) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = .systemFont(ofSize: 12)
+        let height = field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 300)).height ?? 20
+        field.frame.size = NSSize(width: width, height: ceil(height))
+        return field
+    }
+
+    func dismissSettingsPopover() {
+        let popover = settingsPopover
+        settingsPopover = nil
+        popover?.close()
+        currentAccountPanelView?.setSettingsPopover(nil)
+        refreshAccountPanelContentIfVisible()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === settingsPopover else { return }
+        settingsPopover = nil
+        currentAccountPanelView?.setSettingsPopover(nil)
+        refreshAccountPanelContentIfVisible()
     }
 }

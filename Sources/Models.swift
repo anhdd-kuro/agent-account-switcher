@@ -4,7 +4,9 @@ import Foundation
 struct HealthStatus: Equatable {
     let title: String
     let value: String
-    let color: NSColor
+    let tone: PanelTheme.Tone
+    var detail: String? = nil
+    var updatedAt: Date? = nil
 }
 
 struct SwitchHistoryEntry: Codable {
@@ -143,7 +145,7 @@ extension NSAppearance {
 struct PanelTheme {
     let isDark: Bool
 
-    enum Tone {
+    enum Tone: Equatable {
         case green
         case orange
         case red

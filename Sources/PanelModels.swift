@@ -8,6 +8,7 @@ struct AccountPanelState: Equatable {
     let lastUpdatedText: String
     let lastError: String?
     let isSwitching: Bool
+    let isRedeemingReset: Bool
     let launchAtLoginEnabled: Bool
     let remindersEnabled: Bool
     let reminderThreshold: Int
@@ -17,7 +18,7 @@ struct AccountPanelState: Equatable {
     let confirmBeforeSwitching: Bool
     let armedSwitchEmail: String?
     let resetCreditsByEmail: [String: ResetCreditsSnapshot]
-    let healthStatuses: [HealthStatus]
+    let health: PanelHealth
     let routeBProfiles: [RouteBProviderProfile]
     let selectedRouteBProfileID: String?
     let usageMode: UsageDisplayMode
@@ -41,19 +42,31 @@ struct AccountPanelState: Equatable {
     }
 }
 
+struct PanelHealth: Equatable {
+    let codex: [HealthStatus]
+    let claude: [HealthStatus]
+    let cursor: [HealthStatus]
+    let notifications: HealthStatus
+    let update: HealthStatus
+}
+
 struct AccountPanelActions {
     let switchAccount: (String) -> Void
-    let logoutAccount: (String) -> Void
+    let logoutAccount: (String, NSView) -> Void
     let refresh: () -> Void
-    let checkUpdates: () -> Void
-    let editAccountLabel: (String) -> Void
+    let editAccountLabel: (String, NSView) -> Void
     let showResetCredits: () -> Void
     let redeemResetCredit: (String, String) -> Void
     let selectRouteBProfile: (String) -> Void
-    let performSettingsAction: (SettingsPanelAction) -> Void
+    let settingsAction: (SettingsPanelAction, NSView?) -> Void
+    let panelInteractionEnded: () -> Void
     let close: () -> Void
     let claude: ClaudePanelActions
     let analytics: AnalyticsPanelActions
+
+    func performSettingsAction(_ action: SettingsPanelAction, from anchor: NSView? = nil) {
+        settingsAction(action, anchor)
+    }
 }
 
 struct ClaudePanelState: Equatable {
@@ -69,7 +82,7 @@ struct ClaudePanelState: Equatable {
 struct ClaudePanelActions {
     let switchAccount: (String) -> Void
     let signIn: (String?) -> Void
-    let remove: (String) -> Void
+    let remove: (String, NSView) -> Void
     let useReset: (String, String) -> Void
 }
 

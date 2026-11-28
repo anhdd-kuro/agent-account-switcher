@@ -8,6 +8,8 @@ extension AccountSwitcherPanelView {
         let build: (NSView, CGFloat) -> Void
     }
 
+    private static let healthColumns = (check: CGFloat(88), status: CGFloat(184), updated: CGFloat(284))
+
     func buildSettingsBody(into body: NSView, theme: PanelTheme) -> CGFloat {
         var y: CGFloat = 0
 
@@ -59,7 +61,17 @@ extension AccountSwitcherPanelView {
         claudeRows.append(navRow("Add Claude Account…", value: "claude auth login", symbol: "plus", tint: .blue, action: .addClaudeAccount, theme: theme))
         y = addSection("Claude accounts", rows: claudeRows, into: body, y: y, theme: theme)
 
-        y = addSection("Health", rows: [healthRow(theme: theme)], into: body, y: y, theme: theme)
+        let health = state.health
+        var healthRows = [
+            healthColumnHeaders(theme: theme),
+            healthRow("Codex", statuses: health.codex, theme: theme),
+            healthRow("Claude", statuses: health.claude, theme: theme)
+        ]
+        if !health.cursor.isEmpty {
+            healthRows.append(healthRow("Cursor", statuses: health.cursor, theme: theme))
+        }
+        healthRows.append(healthRow("App", statuses: [health.notifications, health.update], theme: theme))
+        y = addSection("Health", rows: healthRows, into: body, y: y, theme: theme)
 
         y = addSection("General", rows: [
             navRow("Refresh rate", value: "\(state.activeRefreshInterval)s active · \(state.idleRefreshInterval)s idle", action: .editRefresh, theme: theme),
@@ -133,7 +145,9 @@ extension AccountSwitcherPanelView {
             var rightEdge = width - 12 - toggle.frame.width
             row.place(toggle, x: rightEdge, y: 15)
             if let popup {
-                let button = GlassButton(title: popup.0, style: .popup, theme: theme, height: 22, fontSize: 11.5) { self?.actions.performSettingsAction(popup.1) }
+                let button = GlassButton(title: popup.0, style: .popup, theme: theme, height: 22, fontSize: 11.5, accessibilityLabel: "Edit \(title)", onPressFrom: { button in
+                    self?.actions.performSettingsAction(popup.1, from: button)
+                })
                 rightEdge -= button.frame.width + 10
                 row.place(button, x: rightEdge, y: 14)
             }
@@ -144,7 +158,9 @@ extension AccountSwitcherPanelView {
 
     private func popupRow(_ title: String, detail: String, value: String, action: SettingsPanelAction, theme: PanelTheme) -> SettingsRow {
         SettingsRow(height: 50) { [weak self] row, width in
-            let button = GlassButton(title: value, style: .popup, theme: theme, height: 22, fontSize: 11.5) { self?.actions.performSettingsAction(action) }
+            let button = GlassButton(title: value, style: .popup, theme: theme, height: 22, fontSize: 11.5, accessibilityLabel: title, onPressFrom: { button in
+                self?.actions.performSettingsAction(action, from: button)
+            })
             let rightEdge = width - 12 - button.frame.width
             row.place(button, x: rightEdge, y: 14)
             row.place(makeLabel(title, size: 12.5, weight: .medium, color: theme.primaryText), x: 12, y: 8, width: rightEdge - 22)
@@ -158,11 +174,15 @@ extension AccountSwitcherPanelView {
             let tone: PanelTheme.Tone = account.isActive ? PanelTheme.usageTone(for: account.fiveHourRemaining) : .neutral
             row.addSubview(MonogramView(frame: NSRect(x: 12, y: 9, width: 24, height: 24), text: self.state.label(for: account), fill: account.isActive ? theme.tint(tone) : theme.controlFill, textColor: theme.text(tone)))
 
-            let logout = GlassButton(title: "Log Out", style: .text(theme.text(.red)), theme: theme, height: 24) { [weak self] in self?.actions.logoutAccount(account.email) }
+            let logout = GlassButton(title: "Log Out", style: .text(theme.text(.red)), theme: theme, height: 24, onPressFrom: { [weak self] button in
+                self?.actions.logoutAccount(account.email, button)
+            })
             logout.isEnabled = !self.state.isSwitching
             var rightEdge = width - 8 - logout.frame.width
             row.place(logout, x: rightEdge, y: 9)
-            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24) { [weak self] in self?.actions.editAccountLabel(account.email) }
+            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, onPressFrom: { [weak self] button in
+                self?.actions.editAccountLabel(account.email, button)
+            })
             rightEdge -= rename.frame.width + 2
             row.place(rename, x: rightEdge, y: 9)
 
@@ -191,7 +211,9 @@ extension AccountSwitcherPanelView {
                 row.place(signIn, x: rightEdge, y: 9)
             }
             if !account.isActive {
-                let remove = GlassButton(title: "Remove", style: .text(theme.text(.red)), theme: theme, height: 24) { [weak self] in self?.actions.claude.remove(account.id) }
+                let remove = GlassButton(title: "Remove", style: .text(theme.text(.red)), theme: theme, height: 24, onPressFrom: { [weak self] button in
+                    self?.actions.claude.remove(account.id, button)
+                })
                 rightEdge -= remove.frame.width + 2
                 row.place(remove, x: rightEdge, y: 9)
             }
@@ -211,8 +233,8 @@ extension AccountSwitcherPanelView {
 
     private func navRow(_ title: String, value: String?, symbol: String? = nil, tint: PanelTheme.Tone = .neutral, tag: String? = nil, action: SettingsPanelAction, theme: PanelTheme) -> SettingsRow {
         SettingsRow(height: 40) { [weak self] row, width in
-            let tile = TileView(frame: row.bounds, fill: .clear, cornerRadius: 0, hoverFill: theme.controlFill.withAlphaComponent(0.5), accessibilityLabel: title) {
-                self?.actions.performSettingsAction(action)
+            let tile = TileView(frame: row.bounds, fill: .clear, cornerRadius: 0, hoverFill: theme.controlFill.withAlphaComponent(0.5), accessibilityLabel: title) { [weak row] in
+                self?.actions.performSettingsAction(action, from: row)
             }
             row.addSubview(tile)
             var textX: CGFloat = 12
@@ -220,9 +242,12 @@ extension AccountSwitcherPanelView {
                 tile.addSubview(MonogramView(frame: NSRect(x: 12, y: 8, width: 24, height: 24), text: "", fill: theme.tint(tint), textColor: theme.text(tint), symbol: symbol))
                 textX = 44
             }
-            let chevron = SymbolIconView(frame: .zero, symbol: "chevron.right", color: theme.tertiaryText, pointSize: 10, weight: .bold)
-            tile.place(chevron, x: width - 12 - 8, y: 14, width: 8, height: 12)
-            var rightEdge = width - 12 - 8 - 8
+            var rightEdge = width - 12
+            if action != .editRefresh && action != .diagnostics {
+                let chevron = SymbolIconView(frame: .zero, symbol: "chevron.right", color: theme.tertiaryText, pointSize: 10, weight: .bold)
+                tile.place(chevron, x: rightEdge - 8, y: 14, width: 8, height: 12)
+                rightEdge -= 16
+            }
             if let tag {
                 let tagView = CapsuleTagView(text: tag, theme: theme, foreground: theme.text(.indigo), background: theme.tint(.indigo))
                 rightEdge -= tagView.frame.width
@@ -242,15 +267,15 @@ extension AccountSwitcherPanelView {
     private func updatesRow(theme: PanelTheme) -> SettingsRow {
         SettingsRow(height: 40) { [weak self] row, width in
             guard let self else { return }
-            let check = GlassButton(title: "Check", style: .popup, theme: theme, height: 22, fontSize: 11.5) { [weak self] in self?.actions.checkUpdates() }
-            check.image = nil
-            check.setFrameSize(NSSize(width: check.frame.width - 12, height: 22))
+            let check = GlassButton(title: "Check", style: .popup, theme: theme, height: 22, fontSize: 11.5, accessibilityLabel: "Check for updates", onPressFrom: { [weak self] button in
+                self?.actions.performSettingsAction(.checkUpdates, from: button)
+            })
             let rightEdge = width - 12 - check.frame.width
             row.place(check, x: rightEdge, y: 9)
             let title = makeLabel("Updates", size: 12.5, weight: .medium, color: theme.primaryText)
             row.place(title, x: 12, y: (40 - title.frame.height) / 2, width: 100)
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-            let update = self.state.healthStatuses.first { $0.title == "Update" }?.value ?? ""
+            let update = self.state.health.update.value
             let status: String?
             switch update {
             case "Current": status = "up to date"
@@ -263,21 +288,41 @@ extension AccountSwitcherPanelView {
         }
     }
 
-    private func healthRow(theme: PanelTheme) -> SettingsRow {
-        let statuses = Array(state.healthStatuses.prefix(8))
-        let columns = 2
-        let rows = Int(ceil(Double(statuses.count) / Double(columns)))
-        return SettingsRow(height: CGFloat(rows) * 22 + 18) { row, width in
-            let columnWidth = (width - 24 - 24) / CGFloat(columns)
+    private func healthColumnHeaders(theme: PanelTheme) -> SettingsRow {
+        SettingsRow(height: 31) { row, width in
+            let columns = Self.healthColumns
+            let headers = [("Check", columns.check, columns.status), ("Status", columns.status, columns.updated), ("Last updated", columns.updated, width)]
+            for (text, x, end) in headers {
+                row.place(makeLabel(text, size: 11, weight: .semibold, color: theme.secondaryText), x: x, y: 9, width: end - x - 12)
+            }
+        }
+    }
+
+    private func healthRow(_ group: String, statuses: [HealthStatus], theme: PanelTheme) -> SettingsRow {
+        SettingsRow(height: CGFloat(statuses.count) * 22 + 14) { row, width in
+            let columns = Self.healthColumns
+            let groupLabel = makeLabel(group, size: 12.5, weight: .medium, color: theme.primaryText)
+            row.place(groupLabel, x: 12, y: 9, width: 64)
             for (index, status) in statuses.enumerated() {
-                let x = 12 + CGFloat(index % columns) * (columnWidth + 24)
-                let y = 10 + CGFloat(index / columns) * 22
-                row.addSubview(DotView(frame: NSRect(x: x, y: y + 5, width: 7, height: 7), color: status.color))
+                let y = 10 + CGFloat(index) * 22
                 let title = makeLabel(status.title, size: 11, color: theme.secondaryText)
-                row.place(title, x: x + 12, y: y, width: 52)
-                let value = makeLabel(status.value, size: 11, weight: .semibold, color: theme.primaryText, alignment: .right)
-                value.toolTip = status.value
-                row.place(value, x: x + 12 + title.frame.width + 4, y: y, width: max(0, columnWidth - 12 - title.frame.width - 4))
+                title.setAccessibilityElement(false)
+                row.place(title, x: columns.check, y: y, width: columns.status - columns.check - 12)
+                row.addSubview(DotView(frame: NSRect(x: columns.status, y: y + 5, width: 7, height: 7), color: theme.color(status.tone)))
+                let value = makeLabel(status.value, size: 11, weight: .semibold, color: theme.primaryText)
+                value.toolTip = status.detail ?? status.value
+                value.setAccessibilityElement(true)
+                value.setAccessibilityHelp(status.detail)
+                let updatedText = status.updatedAt?.formatted(date: .numeric, time: .shortened)
+                let accessibilityLabel = "\(group) \(status.title), \(status.value)"
+                value.setAccessibilityLabel(accessibilityLabel + (updatedText.map { ", last updated \($0)" } ?? ""))
+                row.place(value, x: columns.status + 12, y: y, width: columns.updated - columns.status - 20)
+                if let updatedText {
+                    let time = makeLabel(updatedText, size: 11, color: theme.secondaryText, monospacedDigits: true)
+                    time.toolTip = updatedText
+                    time.setAccessibilityElement(false)
+                    row.place(time, x: columns.updated, y: y, width: width - columns.updated - 12)
+                }
             }
         }
     }

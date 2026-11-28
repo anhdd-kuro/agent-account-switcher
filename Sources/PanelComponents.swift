@@ -213,14 +213,14 @@ final class GlassButton: NSButton {
 
     private let style: Style
     private let theme: PanelTheme
-    private let onPress: () -> Void
+    private let onPress: (GlassButton) -> Void
     private var trackingArea: NSTrackingArea?
     private var hovering = false
     private var pressedDown = false
     private let buttonTitle: String
     private let fontSize: CGFloat
 
-    init(
+    convenience init(
         title: String = "",
         symbol: String? = nil,
         style: Style,
@@ -230,9 +230,23 @@ final class GlassButton: NSButton {
         accessibilityLabel: String? = nil,
         onPress: @escaping () -> Void
     ) {
+        self.init(title: title, symbol: symbol, style: style, theme: theme, height: height, fontSize: fontSize,
+                  accessibilityLabel: accessibilityLabel, onPressFrom: { _ in onPress() })
+    }
+
+    init(
+        title: String = "",
+        symbol: String? = nil,
+        style: Style,
+        theme: PanelTheme,
+        height: CGFloat = 28,
+        fontSize: CGFloat = 12,
+        accessibilityLabel: String? = nil,
+        onPressFrom: @escaping (GlassButton) -> Void
+    ) {
         self.style = style
         self.theme = theme
-        self.onPress = onPress
+        self.onPress = onPressFrom
         self.buttonTitle = title
         self.fontSize = fontSize
         super.init(frame: .zero)
@@ -255,10 +269,7 @@ final class GlassButton: NSButton {
             let config = NSImage.SymbolConfiguration(pointSize: fontSize, weight: .semibold)
             image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: accessibilityLabel)?.withSymbolConfiguration(config) }
         case .popup:
-            width = textWidth(title, font: .systemFont(ofSize: fontSize, weight: .medium)) + 28
-            imagePosition = .imageTrailing
-            let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)
-            image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config)
+            width = textWidth(title, font: .systemFont(ofSize: fontSize, weight: .medium)) + 18
         case .text:
             width = textWidth(title, font: font) + 14
             if let symbol {
@@ -293,7 +304,7 @@ final class GlassButton: NSButton {
     }
 
     @objc private func firePress() {
-        onPress()
+        onPress(self)
     }
 
     override func updateTrackingAreas() {

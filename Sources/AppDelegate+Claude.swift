@@ -69,19 +69,16 @@ extension AppDelegate {
         }
     }
 
-    func confirmRemoveClaudeAccount(_ id: String) {
+    func confirmRemoveClaudeAccount(_ id: String, from anchor: NSView) {
         guard let account = claude.accounts.first(where: { $0.id == id }) else { return }
-        let alert = NSAlert()
-        alert.messageText = "Remove \(account.title)?"
-        alert.informativeText = "The saved login for \(account.email) is deleted from the Keychain. You can sign in again later."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runAbovePanel() == .alertFirstButtonReturn else { return }
-        do {
-            try claude.remove(id)
-        } catch {
-            showAlert(title: "Remove Claude account", message: error.localizedDescription)
+        let message = settingsPopoverMessage("Delete the saved Claude login for \(account.email) from this Mac?", width: 292)
+        showSettingsPopover(from: anchor, title: "Remove \(account.title)?", rows: [message], primary: "Remove", destructive: true) { [weak self] in
+            do {
+                try self?.claude.remove(id)
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
         }
     }
 

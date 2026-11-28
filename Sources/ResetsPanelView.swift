@@ -160,13 +160,34 @@ extension AccountSwitcherPanelView {
 
     private func resetAccountGroup(_ account: CodexAccount, theme: PanelTheme, y: CGFloat) -> NSView {
         let snapshot = state.resetCreditsByEmail[account.email]
+        let needsLogin = snapshot?.needsLogin == true || account.needsLogin
         let credits = snapshot.map { sortedAvailableResetCredits($0) } ?? []
         let rowHeight: CGFloat = 40
-        let bodyRows = max(1, credits.count)
+        let bodyRows = needsLogin ? 1 : max(1, credits.count)
         let group = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: rowHeight * CGFloat(1 + bodyRows)), fill: theme.tileFill, border: theme.tileBorder)
 
         let tone: PanelTheme.Tone = account.isActive ? PanelTheme.usageTone(for: account.fiveHourRemaining) : .neutral
         group.addSubview(MonogramView(frame: NSRect(x: 12, y: 8, width: 24, height: 24), text: state.label(for: account), fill: account.isActive ? theme.tint(tone) : theme.controlFill, textColor: theme.text(tone)))
+        let name = makeLabel(account.email, size: 12.5, weight: .semibold, color: theme.primaryText)
+        name.lineBreakMode = .byTruncatingTail
+        name.toolTip = account.email
+        var rowY = rowHeight
+        group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
+
+        if needsLogin {
+            group.place(name, x: 44, y: 12, width: contentWidth - 56)
+            let signIn = GlassButton(title: "Sign In Again…", style: .secondary, theme: theme, height: 24, fontSize: 11.5,
+                                     accessibilityLabel: "Sign in again to Codex for \(account.email)") { [weak self] in
+                self?.actions.performSettingsAction(.addAccount)
+            }
+            signIn.isEnabled = !state.isSwitching && !state.isRedeemingReset
+            signIn.toolTip = "Choose \(account.email) in your browser"
+            let buttonX = contentWidth - 12 - signIn.frame.width
+            group.place(signIn, x: buttonX, y: rowY + 8)
+            group.place(makeLabel("Sign-in required", size: 11.5, color: theme.text(.orange)), x: 12, y: rowY + 12, width: buttonX - 24)
+            return group
+        }
+
         let countText: String
         if let count = snapshot?.displayCount {
             countText = account.isActive ? "Active · \(count)" : "\(count)"
@@ -175,11 +196,7 @@ extension AccountSwitcherPanelView {
         }
         let tag = CapsuleTagView(text: countText, theme: theme, foreground: theme.secondaryText, background: theme.controlFill)
         group.place(tag, x: contentWidth - 12 - tag.frame.width, y: 11)
-        group.place(makeLabel(account.email, size: 12.5, weight: .semibold, color: theme.primaryText), x: 44, y: 12, width: contentWidth - 44 - tag.frame.width - 22)
-
-        var rowY = rowHeight
-        group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
-
+        group.place(name, x: 44, y: 12, width: contentWidth - 44 - tag.frame.width - 22)
         if let error = snapshot?.lastError {
             let label = makeLabel("Couldn’t check · \(error)", size: 11.5, color: theme.text(.orange))
             label.toolTip = error

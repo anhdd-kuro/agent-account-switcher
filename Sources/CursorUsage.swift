@@ -197,14 +197,21 @@ final class CursorUsageController {
             let installed = CursorUsageClient.isInstalled
             var next = CursorUsageState(isInstalled: installed)
             if installed {
-                do { next.snapshot = try CursorUsageClient.fetch() } catch { next.error = error.localizedDescription }
-                next.updatedAt = Date()
+                do {
+                    next.snapshot = try CursorUsageClient.fetch()
+                    next.updatedAt = Date()
+                } catch {
+                    next.error = error.localizedDescription
+                }
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isRefreshing = false
                 var merged = next
-                if merged.snapshot == nil, merged.error != nil { merged.snapshot = self.state.snapshot }
+                if merged.error != nil {
+                    merged.snapshot = self.state.snapshot
+                    merged.updatedAt = self.state.updatedAt
+                }
                 if merged != self.state {
                     self.state = merged
                     self.onChange?()

@@ -44,19 +44,19 @@ extension AppDelegate {
                 switch settings.authorizationStatus {
                 case .authorized:
                     self.notificationHealthTitle = "Allowed"
-                    self.notificationHealthColor = .systemGreen
+                    self.notificationHealthTone = .green
                 case .provisional:
                     self.notificationHealthTitle = "Quiet"
-                    self.notificationHealthColor = .systemGreen
+                    self.notificationHealthTone = .green
                 case .notDetermined:
                     self.notificationHealthTitle = "Ask"
-                    self.notificationHealthColor = .systemOrange
+                    self.notificationHealthTone = .orange
                 case .denied:
                     self.notificationHealthTitle = "Off"
-                    self.notificationHealthColor = .systemRed
+                    self.notificationHealthTone = .red
                 @unknown default:
                     self.notificationHealthTitle = "Unknown"
-                    self.notificationHealthColor = .systemOrange
+                    self.notificationHealthTone = .orange
                 }
 
                 if rebuildVisiblePanel, self.accountPanel?.isVisible == true {
@@ -72,15 +72,13 @@ extension AppDelegate {
         body: String,
         categoryIdentifier: String? = nil,
         userInfo: [AnyHashable: Any] = [:],
-        reportResult: Bool = false
+        completion: ((String?) -> Void)? = nil
     ) {
         ensureNotificationAuthorization { [weak self] isAuthorized, message in
             guard let self else { return }
             guard isAuthorized else {
-                if reportResult {
-                    DispatchQueue.main.async {
-                        self.showNotificationSettingsAlert(message: message ?? self.notificationSettingsMessage())
-                    }
+                if let completion {
+                    DispatchQueue.main.async { completion(message ?? self.notificationSettingsMessage()) }
                 }
                 return
             }
@@ -102,15 +100,9 @@ extension AppDelegate {
             UNUserNotificationCenter.current().add(request) { error in
                 if let error {
                     NSLog("AI Account Switcher notification failed: \(error.localizedDescription)")
-                    if reportResult {
-                        DispatchQueue.main.async {
-                            self.showNotificationSettingsAlert(message: self.notificationSettingsMessage())
-                        }
-                    }
-                } else if reportResult {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        self.showAlert(title: "Test notification sent", message: "If no banner appeared, check System Settings > Notifications > AI Account Switcher and make sure alerts are enabled.")
-                    }
+                }
+                if let completion {
+                    DispatchQueue.main.async { completion(error == nil ? nil : self.notificationSettingsMessage()) }
                 }
             }
         }
@@ -142,19 +134,6 @@ extension AppDelegate {
 
     func notificationSettingsMessage() -> String {
         "Enable notifications for AI Account Switcher in System Settings > Notifications, then run Test Notification again. If it is not listed yet, quit and reopen the switcher once after this update."
-    }
-
-    func showNotificationSettingsAlert(message: String) {
-        let alert = NSAlert()
-        alert.messageText = "Enable notifications"
-        alert.informativeText = message
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Open Settings")
-        alert.addButton(withTitle: "OK")
-
-        if alert.runAbovePanel() == .alertFirstButtonReturn {
-            openNotificationSettings()
-        }
     }
 
     func openNotificationSettings() {

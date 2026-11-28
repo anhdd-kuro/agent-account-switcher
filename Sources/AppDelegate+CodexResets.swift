@@ -203,6 +203,8 @@ extension AppDelegate {
                 if snapshot.displayCount != nil || previousCreditCount == nil {
                     creditConfirmed = ResetConfirmation(previousCreditCount: previousCreditCount, currentCreditCount: snapshot.displayCount, receipt: receipt, usage: nil).creditConfirmed
                 }
+            case .loginRequired:
+                details.append("credit check \(index + 1): sign-in required")
             case .failure(let message):
                 details.append("credit check \(index + 1): \(message)")
             }
@@ -324,7 +326,7 @@ extension AppDelegate {
 
             switch resetResult {
             case .success(let snapshot): resetSnapshot = snapshot
-            case .failure: resetSnapshot = nil
+            case .loginRequired, .failure: resetSnapshot = nil
             }
             switch usageResult {
             case .success(let snapshot): usageSnapshot = snapshot

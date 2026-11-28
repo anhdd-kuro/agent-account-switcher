@@ -2,71 +2,61 @@ import AppKit
 import Foundation
 
 extension AppDelegate {
-    func checkForUpdates(showResult: Bool) {
+    func checkForUpdates(from anchor: NSView?) {
         guard let url = URL(string: "https://api.github.com/repos/lordydord/Codex-Account-Switcher/releases/latest") else { return }
+        let checking = settingsPopoverMessage("Checking for updates…", width: 292)
+        let pending = showSettingsPopover(from: anchor, title: "Updates", rows: [checking], primary: nil, cancel: "Close")
         updateHealthTitle = "Checking"
-        updateHealthColor = .systemOrange
+        updateHealthTone = .orange
         refreshAccountPanelContentIfVisible()
 
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: request) { [weak self, weak anchor, weak pending] data, _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                defer { self.refreshAccountPanelContentIfVisible() }
+
+                func showResult(_ message: String, releaseURL: URL? = nil) {
+                    guard let pending, pending === self.settingsPopover, pending.isShown else { return }
+                    let result = self.settingsPopoverMessage(message, width: 292)
+                    self.showSettingsPopover(from: anchor, title: "Updates", rows: [result],
+                                             primary: releaseURL == nil ? nil : "Open Release", cancel: "Close") {
+                        if let releaseURL { NSWorkspace.shared.open(releaseURL) }
+                        return nil
+                    }
+                }
+
                 if let error {
                     self.updateHealthTitle = "Error"
-                    self.updateHealthColor = .systemRed
-                    if showResult {
-                        self.showAlert(title: "Update check failed", message: error.localizedDescription)
-                    }
-                    self.refreshAccountPanelContentIfVisible()
+                    self.updateHealthTone = .red
+                    showResult(error.localizedDescription)
                     return
                 }
 
-                guard
-                    let data,
-                    let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                    let tag = object["tag_name"] as? String
-                else {
+                guard let data,
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = object["tag_name"] as? String else {
                     self.updateHealthTitle = "Unknown"
-                    self.updateHealthColor = .systemOrange
-                    if showResult {
-                        self.showAlert(title: "Update check failed", message: "GitHub did not return a readable latest release.")
-                    }
-                    self.refreshAccountPanelContentIfVisible()
+                    self.updateHealthTone = .orange
+                    showResult("GitHub did not return a readable release.")
                     return
                 }
 
-                let releaseURL = (object["html_url"] as? String).flatMap(URL.init(string:))
                 let latestVersion = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
                 let currentVersion = self.currentAppVersion()
                 if self.version(latestVersion, isNewerThan: currentVersion) {
                     self.updateHealthTitle = tag
-                    self.updateHealthColor = .systemOrange
-                    if showResult {
-                        self.showUpdateAvailableAlert(tag: tag, currentVersion: currentVersion, url: releaseURL)
-                    }
+                    self.updateHealthTone = .orange
+                    let releaseURL = (object["html_url"] as? String).flatMap(URL.init(string:))
+                    showResult("Version \(tag) is available.", releaseURL: releaseURL)
                 } else {
                     self.updateHealthTitle = "Current"
-                    self.updateHealthColor = .systemGreen
-                    if showResult {
-                        self.showAlert(title: "AI Account Switcher is up to date", message: "Installed version \(currentVersion) matches the latest GitHub release.")
-                    }
+                    self.updateHealthTone = .green
+                    showResult("Version \(currentVersion) is up to date.")
                 }
-                self.refreshAccountPanelContentIfVisible()
             }
         }.resume()
-    }
-
-    func showUpdateAvailableAlert(tag: String, currentVersion: String, url: URL?) {
-        let alert = NSAlert()
-        alert.messageText = "Update available"
-        alert.informativeText = "Installed version \(currentVersion) can be updated to \(tag)."
-        alert.addButton(withTitle: "Open Release")
-        alert.addButton(withTitle: "Later")
-        if alert.runAbovePanel() == .alertFirstButtonReturn, let url {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func currentAppVersion() -> String {
@@ -170,17 +160,24 @@ extension AppDelegate {
         ] + (resetEntries.isEmpty ? ["none"] : resetEntries)).joined(separator: "\n")
     }
 
-    func showDiagnostics() {
+    func showDiagnostics(from anchor: NSView?) {
         let text = diagnosticsText()
-        let alert = NSAlert()
-        alert.messageText = "Reliability diagnostics"
-        alert.informativeText = text
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Copy")
-        alert.addButton(withTitle: "Close")
-        if alert.runAbovePanel() == .alertFirstButtonReturn {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 344, height: 200))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
+        let detail = NSTextView(frame: scroll.contentView.bounds)
+        detail.string = text
+        detail.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        detail.isEditable = false
+        detail.isVerticallyResizable = true
+        detail.autoresizingMask = [.width]
+        detail.textContainer?.widthTracksTextView = true
+        scroll.documentView = detail
+        showSettingsPopover(from: anchor, title: "Diagnostics", width: 372, rows: [scroll], primary: "Copy", cancel: "Close") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
+            return nil
         }
     }
 }

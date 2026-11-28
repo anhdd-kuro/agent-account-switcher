@@ -185,7 +185,7 @@ extension AppDelegate {
         )
     }
 
-    func sendUsageReminder(account: CodexAccount, metric: String, percent: Int, reportResult: Bool = false) {
+    func sendUsageReminder(account: CodexAccount, metric: String, percent: Int, completion: ((String?) -> Void)? = nil) {
         let label = preferences.displayLabel(for: account)
         sendNotification(
             title: "Codex usage is low",
@@ -193,18 +193,13 @@ extension AppDelegate {
             body: preferences.autoSwitchEnabled
                 ? "\(account.email) is at or below \(preferences.reminderThreshold)%. Auto-switch is enabled at \(preferences.autoSwitchThreshold)% for 5hr usage."
                 : "\(account.email) is at or below \(preferences.reminderThreshold)%. Switch to another saved account from the menu bar when you are ready.",
-            reportResult: reportResult
+            completion: completion
         )
     }
 
     func runAccountMaintenance(title: String, args: [String], restartAfterSuccess: Bool = false) {
         guard !isSwitching else { return }
         isSwitching = true
-        statusItem.button?.image = nil
-        statusItem.button?.imagePosition = .noImage
-        statusItem.button?.attributedTitle = NSAttributedString(string: "")
-        statusItem.button?.title = title
-        currentStatusTitleKey = ""
         refreshUI()
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in

@@ -28,6 +28,7 @@ struct CodexTests {
         let store = CodexAuthStore(home: root.path)
         let client = CodexClient(authStore: store)
         try testParsing(client)
+        testResetAuthentication(client)
         try testAccountFiles(store, root: root, accounts: accounts)
         try testAccessOnlyLiveAuth(root.appendingPathComponent("access-only"))
         try testBundledCodexPath(root.appendingPathComponent("Resources"))
@@ -68,6 +69,18 @@ struct CodexTests {
         for receipt in [["code": "noop", "windows_reset": 0], [:]] as [[String: Any]] {
             if case .failure = client.parseResetConsumeResponse(try json(receipt)) {} else { fatalError("false reset success") }
         }
+    }
+
+    static func testResetAuthentication(_ client: CodexClient) {
+        func response(_ status: Int) -> ResetCreditsFetchResult {
+            client.parseResetCreditsResponse(HTTPPayload(data: Data(), statusCode: status))
+        }
+        if case .loginRequired = response(401) {} else { fatalError("HTTP 401 must request reauthentication") }
+        for status in [403, 429, 500, 200] {
+            if case .failure = response(status) {} else { fatalError("HTTP \(status) must remain a generic failure") }
+        }
+        expect(ResetCreditsSnapshot.loginRequired.needsLogin && ResetCreditsSnapshot.loginRequired.displayCount == nil,
+               "an expired session offers sign-in without reporting a credit count")
     }
 
     static func testAccountFiles(_ store: CodexAuthStore, root: URL, accounts: URL) throws {

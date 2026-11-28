@@ -11,16 +11,20 @@ struct PanelRendering {
         let now = Date()
         var switched: String?
         var settingsAction: SettingsPanelAction?
+        var settingsAnchor: NSView?
         let actions = AccountPanelActions(
-            switchAccount: { switched = $0 }, logoutAccount: { _ in }, refresh: {}, checkUpdates: {},
-            editAccountLabel: { _ in }, showResetCredits: {}, redeemResetCredit: { _, _ in },
-            selectRouteBProfile: { _ in }, performSettingsAction: { settingsAction = $0 }, close: {},
-            claude: ClaudePanelActions(switchAccount: { _ in }, signIn: { _ in }, remove: { _ in }, useReset: { _, _ in }),
+            switchAccount: { switched = $0 }, logoutAccount: { _, _ in }, refresh: {},
+            editAccountLabel: { _, _ in }, showResetCredits: {}, redeemResetCredit: { _, _ in },
+            selectRouteBProfile: { _ in }, settingsAction: { settingsAction = $0; settingsAnchor = $1 },
+            panelInteractionEnded: {}, close: {},
+            claude: ClaudePanelActions(switchAccount: { _ in }, signIn: { _ in }, remove: { _, _ in }, useReset: { _, _ in }),
             analytics: AnalyticsPanelActions(selectPeriod: { _ in }, refresh: {})
         )
         let cases: [(String, AccountPanelMode, String)] = [
             ("accounts", .usage, "standard"), ("resets", .resets, "standard"),
-            ("settings", .settings, "standard"), ("route-b", .routeB, "standard"),
+            ("reset-sign-in", .resets, "reset-sign-in"), ("reset-sign-in-busy", .resets, "reset-sign-in-busy"),
+            ("settings", .settings, "standard"), ("settings-health", .settings, "health-error"),
+            ("route-b", .routeB, "standard"),
             ("analytics", .analytics, "standard"), ("empty", .usage, "empty"),
             ("signed-out", .usage, "signed-out"), ("confirm-switch", .usage, "armed"),
             ("overflow", .usage, "overflow"), ("analytics-loading", .analytics, "loading"),
@@ -54,6 +58,51 @@ struct PanelRendering {
                     signIn?.performClick(nil)
                     precondition(settingsAction == .addAccount)
                 }
+                if name.hasPrefix("reset-sign-in") {
+                    let buttons = descendants(view).compactMap { $0 as? NSButton }.filter { $0.attributedTitle.string == "Sign In Again…" }
+                    precondition(buttons.count == 1, "only the expired account needs to sign in again")
+                    let button = buttons[0]
+                    precondition(button.accessibilityLabel() == "Sign in again to Codex for backup@example.com")
+                    precondition(button.isEnabled == (name == "reset-sign-in"))
+                    if button.isEnabled {
+                        settingsAction = nil
+                        button.performClick(nil)
+                        precondition(settingsAction == .addAccount, "re-login uses the existing browser flow")
+                    }
+                }
+                if name == "settings-health" {
+                    let elements = descendants(view)
+                    let labels = elements.compactMap { $0 as? NSTextField }
+                    let expected = ["Codex codex-auth, OK", "Claude Session, Signed out", "Claude Usage, Unavailable", "App Notifications, Allowed", "App Update, Current"]
+                    for label in expected {
+                        precondition(labels.contains { $0.isAccessibilityElement() && $0.accessibilityLabel() == label }, "Missing health check \(label)")
+                    }
+                    let statusHeader = labels.first { $0.stringValue == "Status" }!
+                    let timeHeader = labels.first { $0.stringValue == "Last updated" }!
+                    precondition(statusHeader.frame.maxX < timeHeader.frame.minX)
+                    for (status, date) in [("Codex Refresh, Ready", now), ("Cursor Usage, Unavailable", now.addingTimeInterval(-900))] {
+                        let time = date.formatted(date: .numeric, time: .shortened)
+                        let value = labels.first { $0.accessibilityLabel() == "\(status), last updated \(time)" }!
+                        let timestamp = labels.first { $0.superview === value.superview && $0.stringValue == time }!
+                        precondition(timestamp.frame.minX == timeHeader.frame.minX && timestamp.frame.minY == value.frame.minY)
+                    }
+                    if let scroll = elements.compactMap({ $0 as? NSScrollView }).first, let document = scroll.documentView {
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height)))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                    }
+                }
+                if name == "settings" {
+                    let buttons = descendants(view).compactMap { $0 as? NSButton }
+                    for (name, action) in [("Edit Usage reminder", SettingsPanelAction.editUsageReminder),
+                                           ("Edit Auto-switch", .editAutoSwitch), ("Auto-resume", .editAutoResume),
+                                           ("Check for updates", .checkUpdates)] {
+                        let button = buttons.first { $0 is GlassButton && $0.accessibilityLabel() == name }!
+                        precondition(button.image == nil, "Settings popover triggers have no selector arrow")
+                        button.performClick(nil)
+                        precondition(settingsAction == action && settingsAnchor === button, "Missing popover anchor for \(name)")
+                    }
+                    settingsAnchor = nil
+                }
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError("Cannot allocate panel image") }
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 guard let png = bitmap.representation(using: .png, properties: [:]) else { fatalError("Cannot encode panel image") }
@@ -80,6 +129,7 @@ struct PanelRendering {
 
     static func makeState(mode: AccountPanelMode, scenario: String, now: Date) -> AccountPanelState {
         let signedOut = scenario == "signed-out"
+        let healthError = scenario == "health-error"
         var codex = [
             CodexAccount(selector: "1", email: "active@example.com", plan: "business", fiveHourUsage: "81% (18:00)", weeklyUsage: "64% (Mon 18:00)", fiveHourRemaining: 81, weeklyRemaining: 64, lastActivity: "Now", isActive: true),
             CodexAccount(selector: "2", email: "backup@example.com", plan: "plus", fiveHourUsage: signedOut ? "Login expired" : "24% (19:00)", weeklyUsage: "41% (Tue 19:00)", fiveHourRemaining: signedOut ? nil : 24, weeklyRemaining: signedOut ? nil : 41, lastActivity: "Yesterday", isActive: false)
@@ -92,17 +142,42 @@ struct PanelRendering {
         }
         let grant = ClaudeResetGrant(program: ClaudeResetGrant.grantProgram, id: "demo-grant", label: "Full reset", kind: "full", resetsLeft: 1, endsAt: now.addingTimeInterval(5 * 86400), clears: ["five_hour", "seven_day"], usableNow: true, unavailableReason: nil)
         let claude = scenario == "empty" ? [] : [
-            ClaudeAccountSummary(id: "demo-personal", title: "Personal", email: "personal@example.com", plan: "Claude Pro", fiveHourRemaining: 68, weeklyRemaining: 53, fiveHourResetAt: now.addingTimeInterval(1800), weeklyResetAt: now.addingTimeInterval(4 * 86400), isActive: true, needsLogin: false, usageError: nil, resets: ClaudeResetStatus(eligible: true, ineligibleReason: nil, grants: [grant]))
+            ClaudeAccountSummary(id: "demo-personal", title: "Personal", email: "personal@example.com", plan: "Claude Pro", fiveHourRemaining: 68, weeklyRemaining: 53, fiveHourResetAt: now.addingTimeInterval(1800), weeklyResetAt: now.addingTimeInterval(4 * 86400), isActive: true, needsLogin: healthError, usageError: nil, resets: ClaudeResetStatus(eligible: true, ineligibleReason: nil, grants: [grant]))
         ]
         let credit = ResetCredit(id: "demo-credit", title: "Reset", resetType: "full", status: "available", grantedAt: now.addingTimeInterval(-86400), expiresAt: now.addingTimeInterval(6 * 86400))
+        let resetCredits: [String: ResetCreditsSnapshot] = scenario.hasPrefix("reset-sign-in") ? [
+            "active@example.com": ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "just now", lastError: "reset endpoint returned 429"),
+            "backup@example.com": .loginRequired
+        ] : [
+            "active@example.com": ResetCreditsSnapshot(availableCount: 1, credits: [credit], lastUpdatedText: "just now", lastError: nil)
+        ]
         let usage = DirectUsageSnapshot(fiveHour: UsageLimitWindowSnapshot(remainingPercent: 81, resetAt: now.addingTimeInterval(scenario == "new-reset-date" ? 14400 : 7200)), weekly: UsageLimitWindowSnapshot(remainingPercent: 64, resetAt: now.addingTimeInterval(3 * 86400)))
         return AccountPanelState(
             accounts: codex, activeAccount: codex.first, mode: mode, lastUpdatedText: "just now", lastError: nil,
-            isSwitching: false, launchAtLoginEnabled: false, remindersEnabled: true, reminderThreshold: 10,
+            isSwitching: false, isRedeemingReset: scenario == "reset-sign-in-busy",
+            launchAtLoginEnabled: false, remindersEnabled: true, reminderThreshold: 10,
             autoSwitchThreshold: 10, autoSwitchMode: .off, autoResumeMode: .off,
             confirmBeforeSwitching: scenario == "armed", armedSwitchEmail: scenario == "armed" ? "backup@example.com" : nil,
-            resetCreditsByEmail: ["active@example.com": ResetCreditsSnapshot(availableCount: 1, credits: [credit], lastUpdatedText: "just now", lastError: nil)],
-            healthStatuses: [HealthStatus(title: "Update", value: "Current", color: .systemGreen)],
+            resetCreditsByEmail: resetCredits,
+            health: PanelHealth(
+                codex: [
+                    HealthStatus(title: "codex-auth", value: "OK", tone: .green),
+                    HealthStatus(title: "Desktop", value: "Found", tone: .green),
+                    HealthStatus(title: "Refresh", value: "Ready", tone: .green, updatedAt: now)
+                ],
+                claude: [
+                    HealthStatus(title: "Session", value: healthError ? "Signed out" : "OK", tone: healthError ? .red : .green),
+                    HealthStatus(title: "Usage", value: healthError ? "Unavailable" : "Ready", tone: healthError ? .orange : .green,
+                                 updatedAt: healthError ? nil : now)
+                ],
+                cursor: scenario == "empty" ? [] : [
+                    HealthStatus(title: "Usage", value: healthError ? "Unavailable" : "Ready", tone: healthError ? .orange : .green,
+                                 detail: healthError ? "Sign in to Cursor CLI with agent login" : nil,
+                                 updatedAt: healthError ? now.addingTimeInterval(-900) : now)
+                ],
+                notifications: HealthStatus(title: "Notifications", value: "Allowed", tone: .green),
+                update: HealthStatus(title: "Update", value: "Current", tone: .green)
+            ),
             routeBProfiles: routeBProviderProfiles, selectedRouteBProfileID: nil,
             usageMode: .both, claudeUsageMode: .both, toolbarDisplayStyle: .detailed,
             activeRefreshInterval: 5, idleRefreshInterval: 30, accountLabels: ["active@example.com": "A", "backup@example.com": "B"],

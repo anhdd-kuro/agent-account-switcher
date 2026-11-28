@@ -139,11 +139,13 @@ final class CodexClient {
                         let snapshot: ResetCreditsSnapshot
                         switch self.authStore.savedAuth(forEmail: account.email) {
                         case .success(let auth) where AccessTokenClaims.isExpired(auth.accessToken):
-                            snapshot = ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "never", lastError: "session token expired; Codex renews it when this account is next used")
+                            snapshot = .loginRequired
                         case .success(let auth):
                             switch await self.fetchResetCredits(using: auth) {
                             case .success(let fetched):
                                 snapshot = fetched
+                            case .loginRequired:
+                                snapshot = .loginRequired
                             case .failure(let message):
                                 snapshot = ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "just now", lastError: message)
                             }
@@ -237,6 +239,11 @@ final class CodexClient {
         } catch {
             return .failure(error.localizedDescription)
         }
+        return parseResetCreditsResponse(payload)
+    }
+
+    func parseResetCreditsResponse(_ payload: HTTPPayload) -> ResetCreditsFetchResult {
+        if payload.statusCode == 401 { return .loginRequired }
         guard payload.statusCode == 200 else {
             return .failure("reset endpoint returned \(payload.statusCode)")
         }
