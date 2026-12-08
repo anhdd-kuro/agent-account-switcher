@@ -9,6 +9,7 @@ struct AnalyticsTests {
         try compactionAndModelAttribution()
         try oversizedRecords()
         try compressedRecords()
+        try cursorCSVImport()
         snapshotAndPricing()
         bundledModelPricing()
         print("Analytics tests passed")
@@ -228,6 +229,72 @@ struct AnalyticsTests {
         for data in corrupt {
             do { _ = try AnalyticsZstd.decompress(data, limit: 1024); fatalError("corrupt or oversized frame was accepted") }
             catch AnalyticsZstd.Failure.corrupt {} catch AnalyticsZstd.Failure.tooLarge {}
+        }
+    }
+
+    private static func cursorCSVImport() throws {
+        let withoutCacheWrite = "Date,Model,Input (w/o Cache Write),Cache Read,Output Tokens\n2026-10-23T05:46:06.987Z,m,4,5,7"
+        let records = AnalyticsCursorCSV.parse(withoutCacheWrite)
+        expect(records.first?.counts.total == 16 && records.first?.cacheWrite == 0, "exports without cache-write columns still import")
+        let quoted = "\u{FEFF}Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens\r\n\"2026-10-23T05:46:06Z\",\"a,\"\"b\"\"\nc\",\"9\",\"3\",\"NaN\",\"7\"\r\n"
+        let parsed = AnalyticsCursorCSV.parse(quoted)
+        expect(parsed.count == 1 && parsed[0].model == "a,\"b\"\nc", "CSV supports BOMs, CRLF and quoted commas, quotes and newlines")
+        expect(parsed[0].cacheWrite == 9 && parsed[0].input == 3 && parsed[0].counts.total == 19, "dashboard token columns are additive and invalid counts cannot trap")
+        expect(AnalyticsCursorCSV.parse("Date,Model,Cost\n2026-10-23T05:46:06Z,m,1").isEmpty, "cost-only rows cannot become token estimates")
+
+        var store = AnalyticsStore()
+        let record = records[0]
+        let later = AnalyticsCursorRecord(timestampMilliseconds: record.timestampMilliseconds + 3_600_000, model: "later", input: 30, cacheWrite: 0, cacheRead: 0, output: 0)
+        let earlier = AnalyticsCursorRecord(timestampMilliseconds: record.timestampMilliseconds - 3_600_000, model: "earlier", input: 5, cacheWrite: 0, cacheRead: 0, output: 0)
+        expect(store.mergeCursorUsage([record, later]), "first export imports every bucket")
+        expect(!store.mergeCursorUsage([record, later]), "re-imports never duplicate usage")
+        let codexKey = AnalyticsBucketKey(source: .codex, model: "gpt", halfHour: 0)
+        store.buckets[codexKey] = AnalyticsBucket()
+        expect(store.mergeCursorUsage([earlier]), "an earlier export can backfill without shrinking history")
+        expect(store.buckets.values.saturatingSum { $0.counts.total } == 51 && store.buckets[codexKey] != nil, "a partial export keeps later Cursor buckets and other provider data")
+        let sameHalfHour = AnalyticsCursorRecord(timestampMilliseconds: record.timestampMilliseconds + 60_000,
+                                                model: record.model, input: 80, cacheWrite: 0, cacheRead: 0, output: 0)
+        let recordKey = AnalyticsBucketKey(source: .cursor, model: record.model,
+                                           halfHour: AnalyticsTime.halfHour(Double(record.timestampMilliseconds) / 1000))
+        expect(store.mergeCursorUsage([record, sameHalfHour]), "another export can add events to an existing bucket")
+        expect(store.buckets[recordKey]?.counts.total == 96, "distinct events in a half hour are both counted")
+        let restoredStore = try PropertyListEncoder().encode(store)
+        store = try PropertyListDecoder().decode(AnalyticsStore.self, from: restoredStore)
+        expect(!store.mergeCursorUsage([sameHalfHour, record]), "overlapping imports remain idempotent after reload")
+        expect(store.mergeCursorUsage([record, record]), "a second identical row in an export is retained")
+        expect(store.buckets[recordKey]?.counts.total == 112, "only the new occurrence is counted")
+
+        var legacyStore = AnalyticsStore()
+        let legacy = AnalyticsCounts(fields: [100, 0, 0, 0, 0, 100])
+        legacyStore.buckets[recordKey, default: AnalyticsBucket()].add(legacy, conversations: 1, tier: nil)
+        expect(legacyStore.mergeCursorUsage([record, sameHalfHour]), "legacy buckets still record imported identities")
+        expect(legacyStore.buckets[recordKey]?.counts.total == 100, "existing totals stay until CSVs exceed them")
+        expect(legacyStore.mergeCursorUsage([record, record]), "later exports continue the running total")
+        expect(legacyStore.buckets[recordKey]?.counts.total == 112, "complete CSV totals can replace legacy totals")
+
+        try temporaryDirectory { directory in
+            let csvFile = directory.appendingPathComponent("usage.csv")
+            try write(Data(withoutCacheWrite.utf8), to: csvFile)
+            let persistence = AnalyticsPersistence(directory: directory.appendingPathComponent("state"))
+            let controller = AnalyticsController(persistence: persistence, roots: roots(directory))
+            func importResult(_ url: URL) throws -> Int {
+                var result: Result<Int, Error>?
+                controller.importCursorCSV(at: url) { result = $0 }
+                let deadline = Date().addingTimeInterval(5)
+                while result == nil, Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                guard let result else { fatalError("Cursor import did not finish on the main queue") }
+                return try result.get()
+            }
+            let count = try importResult(csvFile)
+            expect(count == 1 && persistence.load()?.buckets.values.first?.counts.total == 16, "dashboard imports save real Cursor buckets locally")
+            do {
+                // A non-file URL must fail before the app attempts any network I/O.
+                _ = try importResult(URL(string: "https://example.invalid/usage.csv")!)
+                fatalError("a remote URL must never be imported")
+            } catch AnalyticsCursorImportError.unsupportedFile {}
+            expect(persistence.load()?.buckets.values.first?.counts.total == 16, "rejected inputs leave the saved analytics untouched")
         }
     }
 

@@ -23,8 +23,6 @@ enum ProviderTests {
         testTokenOwnership(expect)
         testVerifiedCredentialSnapshot(expect)
         testSummaryUpdates(expect)
-        testCursorAuthentication(expect)
-        testCursorUsage(expect)
         testTimestamps(expect)
     }
 
@@ -191,36 +189,6 @@ enum ProviderTests {
         expect(activated.isActive && activated.weeklyRemaining == previous.weeklyRemaining && activated.resets == resets,
                "switching active identity preserves usage and reset availability")
         expect(activated.settingActive(false) == previous, "switching identity back preserves the full account summary")
-    }
-
-    private static func jwt(_ claims: [String: Any]) -> String {
-        let data = try! JSONSerialization.data(withJSONObject: claims)
-        let payload = data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        return "header.\(payload).signature"
-    }
-
-    private static func testCursorAuthentication(_ expect: (Bool, String) -> Void) {
-        let now = Date(timeIntervalSince1970: 1_000)
-        expect(CursorUsageClient.isUsableJWT(jwt(["sub": "auth0|user_test", "exp": 1_061]), now: now),
-               "Cursor accepts a JWT beyond its expiry margin")
-        expect(!CursorUsageClient.isUsableJWT(jwt(["exp": 1_060]), now: now), "Cursor excludes a JWT at its expiry margin")
-        expect(!CursorUsageClient.isUsableJWT("cursor-opaque-token", now: now), "Cursor rejects opaque IDE tokens for the website endpoint")
-        expect(CursorUsageClient.normalizedSubject("auth0|user_test") == "user_test", "native Cursor subjects use their user id")
-        expect(CursorUsageClient.normalizedSubject("google-oauth2|test") == "google-oauth2|test", "Cursor OAuth subjects keep their provider prefix")
-        expect(CursorUsageClient.normalizedSubject("unknown-subject") == nil, "Cursor refuses an unrecognized cookie subject")
-    }
-
-    private static func testCursorUsage(_ expect: (Bool, String) -> Void) {
-        let team = CursorUsageClient.parse([
-            "membershipType": "team", "limitType": "team",
-            "individualUsage": ["plan": ["totalPercentUsed": 0]],
-            "teamUsage": ["onDemand": ["used": 25, "limit": 100]]
-        ])
-        expect(team.planUsed == 25, "Cursor organization usage falls back to its shared allowance")
-        expect(CursorUsageClient.clampPercent(1e100) == 100 && CursorUsageClient.clampPercent(-20) == 0,
-               "Cursor percentages remain bounded before integer conversion")
-        expect(CursorUsageClient.clampPercent(Double.nan) == nil, "unreadable Cursor usage stays unknown")
     }
 
     private static func testTimestamps(_ expect: (Bool, String) -> Void) {

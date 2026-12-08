@@ -8,7 +8,7 @@ Terms used in this repo and where they live. Read this before choosing where a c
 |---|---|---|
 | AI Account Switcher | The menu-bar app (bundle `com.mohamedfuad.codexaccountswitcher`, executable `CodexAccountSwitcher`). Renamed from Codex Account Switcher in this fork. | `/Applications/AI Account Switcher.app` |
 | Panel | The floating window opened from the status item. Four tabs: Accounts, Analytics, Resets, Settings. | `AccountPanelView.swift` |
-| Status item | The menu-bar text: provider logo, remaining percent, reset time, per provider. | `AppDelegate+StatusItem.swift` (`menuBarUsageParts`) |
+| Status item | The Codex and Claude menu-bar display with logos, remaining percentages and reset times. | `AppDelegate+StatusItem.swift` (`menuBarUsageParts`) |
 | Lifecycle monitor | Helper launched by a LaunchAgent that starts or stops the app with ChatGPT ("Follow ChatGPT"). | `LifecycleMonitor.swift` |
 | Route B | Non-executing prototype that stores a provider profile id only. | `RouteBPanelView.swift`, `RouteBProviderProfile` |
 
@@ -26,16 +26,14 @@ Terms used in this repo and where they live. Read this before choosing where a c
 | Premium seat | A Team or Business seat with larger limits ("Claude Team 5x", prolite). |
 | Reset credit | A redeemable token that resets Codex limits early; the Resets tab verifies redemption. |
 | Claude reset | A Claude limit reset (full, 5-hour or weekly) from Anthropic's `cedar_ember` grants or the weekly `juniper_tide` 5-hour reset; listed and used from the Resets tab. `ClaudeResets.swift`. |
-| Cursor lane | One of Cursor's three monthly meters: Auto and API. All share the billing-cycle reset. |
-| Menu-bar lane | Which Cursor lane (or Off) the status item shows. |
 
 ## Analytics
 
 | Term | Meaning |
 |---|---|
 | TokenTracker | The MIT app this feature is ported from. Credited in the README. |
-| Bucket | Token totals for one UTC half hour, source and model. The only thing persisted besides cursors. |
-| Source | `codex`, `claude` or `cursor`. Cursor has no local logs; its tokens come from the account usage export. |
+| Bucket | Token totals for one UTC half hour, source and model. |
+| Source | `codex`, `claude` or `cursor`. Cursor token counts come from a user-imported usage CSV. |
 | File cursor | Inode, byte offset and head/tail fingerprints per log file; lets scans read only new bytes and detect rewrites. |
 | Rollout | A Codex session log, `.jsonl` or `.jsonl.zst`. |
 | Dedup set | Hashed message ids so replayed or forked sessions are not double counted. |

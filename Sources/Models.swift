@@ -105,10 +105,8 @@ enum SettingsPanelAction: String {
     case claudeUsageFiveHour
     case claudeUsageBoth
     case claudeUsageOff
-    case cursorBarOff
-    case cursorBarAuto
-    case cursorBarApi
-    case cursorBarBoth
+    case openCursorUsage
+    case importCursorUsage
     case styleDetailed
     case styleCompact
     case toggleLaunchAtLogin

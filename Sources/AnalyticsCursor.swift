@@ -1,15 +1,32 @@
 import Foundation
 
-// Cursor token usage for the Analytics tab. Cursor has no local logs; like TokenTracker (MIT) this reads the
-// account's usage export and treats it as authoritative, replacing the Cursor buckets it can rebuild.
+// Cursor token analytics come from dashboard usage CSVs selected by the user.
+
+enum AnalyticsCursorImportError: LocalizedError {
+    case unsupportedFile
+    case missingTokenRows
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFile:
+            return "Choose a local UTF-8 CSV exported from Cursor Dashboard → Usage."
+        case .missingTokenRows:
+            return "The CSV has no readable token usage. Export events with Date, Model, Input (w/o Cache Write), Cache Read, and Output Tokens columns."
+        }
+    }
+}
 
 struct AnalyticsCursorRecord: Equatable {
-    let seconds: Int64
+    let timestampMilliseconds: Int64
     let model: String
     let input: Int
     let cacheWrite: Int
     let cacheRead: Int
     let output: Int
+
+    var eventKey: String {
+        "\(timestampMilliseconds)|\(input)|\(cacheWrite)|\(cacheRead)|\(output)|\(model)"
+    }
 
     var counts: AnalyticsCounts {
         var counts = AnalyticsCounts()
@@ -23,6 +40,20 @@ struct AnalyticsCursorRecord: Equatable {
 }
 
 enum AnalyticsCursorCSV {
+    static func read(at url: URL) throws -> [AnalyticsCursorRecord] {
+        guard url.isFileURL, url.pathExtension.lowercased() == "csv",
+              try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw AnalyticsCursorImportError.unsupportedFile
+        }
+        let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard let text = String(data: bytes, encoding: .utf8) else {
+            throw AnalyticsCursorImportError.unsupportedFile
+        }
+        let records = parse(text)
+        guard !records.isEmpty else { throw AnalyticsCursorImportError.missingTokenRows }
+        return records
+    }
+
     /// RFC 4180 style rows: quoted fields may hold commas, doubled quotes and newlines; CRLF and a BOM are tolerated.
     static func rows(_ text: String) -> [[String]] {
         var rows: [[String]] = []
@@ -74,21 +105,21 @@ enum AnalyticsCursorCSV {
         let table = rows(text)
         guard table.count > 1 else { return [] }
         let header = table[0]
-        func column(_ name: String) -> Int? { header.firstIndex(of: name) }
-        guard let date = column("Date"), let model = column("Model"), let inputWith = column("Input (w/ Cache Write)"),
-              let inputWithout = column("Input (w/o Cache Write)"), let cacheRead = column("Cache Read"),
-              let output = column("Output Tokens") else { return [] }
-        let needed = [date, model, inputWith, inputWithout, cacheRead, output].max()! + 1
+        func column(_ name: String) -> Int? { header.firstIndex { $0.caseInsensitiveCompare(name) == .orderedSame } }
+        guard let date = column("Date"), let model = column("Model"), let input = column("Input (w/o Cache Write)"),
+              let cacheRead = column("Cache Read"), let output = column("Output Tokens") ?? column("Output") else { return [] }
+        let cacheWrite = column("Input (w/ Cache Write)")
+        let needed = ([date, model, input, cacheRead, output] + (cacheWrite.map { [$0] } ?? [])).max()! + 1
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
 
         var records: [AnalyticsCursorRecord] = []
         for row in table.dropFirst() {
-            guard row.count >= needed, let when = formatter.date(from: row[date]) ?? plain.date(from: row[date]) else { continue }
-            let withWrite = number(row[inputWith]), withoutWrite = number(row[inputWithout])
-            let record = AnalyticsCursorRecord(seconds: Int64(when.timeIntervalSince1970), model: row[model].isEmpty ? "unknown" : row[model],
-                                               input: withoutWrite, cacheWrite: max(0, withWrite - withoutWrite),
+            guard row.count >= needed, let when = formatter.date(from: row[date]) ?? plain.date(from: row[date]),
+                  let timestamp = Int64(exactly: (when.timeIntervalSince1970 * 1000).rounded()) else { continue }
+            let record = AnalyticsCursorRecord(timestampMilliseconds: timestamp, model: row[model].isEmpty ? "unknown" : row[model],
+                                               input: number(row[input]), cacheWrite: cacheWrite.map { number(row[$0]) } ?? 0,
                                                cacheRead: number(row[cacheRead]), output: number(row[output]))
             if record.counts.total > 0 { records.append(record) }
         }
@@ -97,24 +128,25 @@ enum AnalyticsCursorCSV {
 }
 
 extension AnalyticsStore {
-    /// Replaces every Cursor bucket from the earliest exported event onward, so corrections and backfills win and
-    /// a windowed export can never erase older history. Returns whether anything changed.
+    /// Track the occurrences of each row so overlapping exports remain idempotent even for identical rows.
+    /// Older state files only have totals. Keep those as a floor until imported events exceed them.
     @discardableResult
-    mutating func replaceCursorUsage(_ records: [AnalyticsCursorRecord]) -> Bool {
-        guard let earliest = records.map({ AnalyticsTime.halfHour(Double($0.seconds)) }).min() else { return false }
-        var rebuilt: [AnalyticsBucketKey: AnalyticsBucket] = [:]
+    mutating func mergeCursorUsage(_ records: [AnalyticsCursorRecord]) -> Bool {
+        var occurrences: [String: Int] = [:]
+        var changed = false
         for record in records {
-            let key = AnalyticsBucketKey(source: .cursor, model: record.model, halfHour: AnalyticsTime.halfHour(Double(record.seconds)))
-            rebuilt[key, default: AnalyticsBucket()].add(record.counts, conversations: 1, tier: nil)
+            let identity = record.eventKey
+            let occurrence = occurrences[identity, default: 0] + 1
+            occurrences[identity] = occurrence
+            guard cursorEvents.insert("\(occurrence)|\(identity)") else { continue }
+            let key = AnalyticsBucketKey(source: .cursor, model: record.model,
+                                         halfHour: AnalyticsTime.halfHour(Double(record.timestampMilliseconds) / 1000))
+            cursorImportBuckets[key, default: AnalyticsBucket()].add(record.counts, conversations: 1, tier: nil)
+            if let imported = cursorImportBuckets[key], imported.counts.total > (buckets[key]?.counts.total ?? 0) {
+                buckets[key] = imported
+            }
+            changed = true
         }
-        let before = buckets.filter { $0.key.source == .cursor && $0.key.halfHour >= earliest }
-        // The earliest half hour may also hold older events outside a windowed export; never shrink it.
-        for (key, bucket) in rebuilt where key.halfHour == earliest {
-            if let stored = before[key], stored.counts.total > bucket.counts.total { rebuilt[key] = stored }
-        }
-        guard before != rebuilt else { return false }
-        for key in before.keys { buckets[key] = nil }
-        for (key, bucket) in rebuilt { buckets[key] = bucket }
-        return true
+        return changed
     }
 }

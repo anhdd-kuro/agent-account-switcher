@@ -13,12 +13,6 @@ extension AccountSwitcherPanelView {
     func buildSettingsBody(into body: NSView, theme: PanelTheme) -> CGFloat {
         var y: CGFloat = 0
 
-        let cursorRow: [SettingsRow] = state.cursor.isInstalled ? [segmentedRow("Cursor", options: [
-            ("Off", state.cursorLane == .off, .cursorBarOff),
-            ("Auto", state.cursorLane == .auto, .cursorBarAuto),
-            ("API", state.cursorLane == .api, .cursorBarApi),
-            ("Both", state.cursorLane == .both, .cursorBarBoth)
-        ], theme: theme)] : []
         y = addSection("Menu bar", rows: [
             segmentedRow("Codex", options: [
                 ("Off", state.usageMode == .off, .usageOff),
@@ -32,7 +26,6 @@ extension AccountSwitcherPanelView {
                 ("Weekly", state.claudeUsageMode == .weekly, .claudeUsageWeekly),
                 ("Both", state.claudeUsageMode == .both, .claudeUsageBoth)
             ], theme: theme),
-        ] + cursorRow + [
             segmentedRow("Size", options: [
                 ("Large", state.toolbarDisplayStyle == .detailed, .styleDetailed),
                 ("Small", state.toolbarDisplayStyle == .compact, .styleCompact)
@@ -60,6 +53,13 @@ extension AccountSwitcherPanelView {
         var claudeRows = state.claude.accounts.map { settingsClaudeRow($0, theme: theme) }
         claudeRows.append(navRow("Add Claude Account…", value: "claude auth login", symbol: "plus", tint: .blue, action: .addClaudeAccount, theme: theme))
         y = addSection("Claude accounts", rows: claudeRows, into: body, y: y, theme: theme)
+
+        if state.cursor.isInstalled {
+            y = addSection("Cursor", rows: [
+                navRow("Usage Dashboard", value: "Cursor", action: .openCursorUsage, theme: theme),
+                navRow("Import Usage CSV…", value: "From disk", action: .importCursorUsage, theme: theme)
+            ], into: body, y: y, theme: theme)
+        }
 
         let health = state.health
         var healthRows = [

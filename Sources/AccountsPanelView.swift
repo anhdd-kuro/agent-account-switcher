@@ -214,30 +214,16 @@ extension AccountSwitcherPanelView {
 
 extension AccountSwitcherPanelView {
     fileprivate func buildCursorCard(into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
-        let snapshot = state.cursor.snapshot
-        let reset = MenuBarGlyph.relativeReset(snapshot?.resetAt) ?? ""
-        let lanes: [(String, Int?)] = [("Plan", snapshot?.planUsed), ("Auto", snapshot?.autoUsed), ("API", snapshot?.apiUsed)]
-        let windows = lanes.compactMap { lane -> (String, Int?, String)? in
-            lane.1.map { (lane.0, 100 - $0, reset) }
+        let row = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: 36),
+                           fill: .clear, border: .clear, borderWidth: 0, cornerRadius: 8)
+        let label = makeLabel("Cursor", size: 12.5, weight: .medium, color: theme.primaryText)
+        row.place(label, x: 12, y: (36 - label.frame.height) / 2, width: 130)
+        let dashboard = GlassButton(title: "Usage Dashboard", style: .secondary, theme: theme, height: 24, fontSize: 12) { [weak self] in
+            self?.actions.performSettingsAction(.openCursorUsage)
         }
-        let plan = snapshot?.membership.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Cursor"
-        let card = usageCard(
-            UsageCard(
-                title: "Cursor \(plan)",
-                detail: state.cursor.error ?? "",
-                isActive: true,
-                needsLogin: false,
-                windows: windows,
-                tooltip: state.cursor.error,
-                switchAction: nil
-            ),
-            trailing: [],
-            divider: false,
-            theme: theme,
-            y: y
-        )
-        body.addSubview(card)
-        return card.frame.maxY + 12
+        row.place(dashboard, x: contentWidth - 12 - dashboard.frame.width, y: 6)
+        body.addSubview(row)
+        return row.frame.maxY + 8
     }
 }
 

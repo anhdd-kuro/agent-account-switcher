@@ -151,6 +151,8 @@ struct AnalyticsStore: Codable {
     var codexEvents = AnalyticsDedupLog()
     var compactions = AnalyticsDedupLog()
     var claudeMessages = AnalyticsDedupLog()
+    var cursorEvents = AnalyticsDedupLog()
+    var cursorImportBuckets: [AnalyticsBucketKey: AnalyticsBucket] = [:]
     /// Counted Claude conversations: canonical `u:<root uuid>` → half-hour it was counted in (spec §2.3).
     var claudeConversations: [String: Int64] = [:]
     var claudeForkAliases: [String: String] = [:]
@@ -176,6 +178,7 @@ struct AnalyticsStore: Codable {
     private enum CodingKeys: String, CodingKey {
         case version, buckets, projectBuckets, codexFiles, claudeFiles, codexEvents, compactions
         case claudeMessages, claudeConversations, claudeForkAliases, projects, lastScanAt
+        case cursorEvents, cursorImportBuckets
     }
 
     init(from decoder: Decoder) throws {
@@ -194,6 +197,10 @@ struct AnalyticsStore: Codable {
         codexEvents = try c.decode(AnalyticsDedupLog.self, forKey: .codexEvents)
         compactions = try c.decode(AnalyticsDedupLog.self, forKey: .compactions)
         claudeMessages = try c.decode(AnalyticsDedupLog.self, forKey: .claudeMessages)
+        cursorEvents = try c.decodeIfPresent(AnalyticsDedupLog.self, forKey: .cursorEvents) ?? AnalyticsDedupLog()
+        for row in try c.decodeIfPresent([BucketRow].self, forKey: .cursorImportBuckets) ?? [] {
+            cursorImportBuckets[AnalyticsBucketKey(source: row.s, model: row.m, halfHour: row.h)] = row.v
+        }
         claudeConversations = try c.decode([String: Int64].self, forKey: .claudeConversations)
         claudeForkAliases = try c.decode([String: String].self, forKey: .claudeForkAliases)
         projects = try c.decode([String: AnalyticsProjectCacheEntry].self, forKey: .projects)
@@ -210,6 +217,11 @@ struct AnalyticsStore: Codable {
         try c.encode(codexEvents, forKey: .codexEvents)
         try c.encode(compactions, forKey: .compactions)
         try c.encode(claudeMessages, forKey: .claudeMessages)
+        if !cursorImportBuckets.isEmpty {
+            try c.encode(cursorEvents, forKey: .cursorEvents)
+            try c.encode(cursorImportBuckets.map { BucketRow(s: $0.key.source, m: $0.key.model, h: $0.key.halfHour, v: $0.value) },
+                         forKey: .cursorImportBuckets)
+        }
         try c.encode(claudeConversations, forKey: .claudeConversations)
         try c.encode(claudeForkAliases, forKey: .claudeForkAliases)
         try c.encode(projects, forKey: .projects)

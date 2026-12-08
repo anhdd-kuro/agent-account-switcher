@@ -30,7 +30,6 @@ struct AccountPanelState: Equatable {
     let claude: ClaudePanelState
     let codexUsageByEmail: [String: DirectUsageSnapshot]
     let cursor: CursorUsageState
-    let cursorLane: CursorMenuBarLane
     let menuBarPreview: [MenuBarGlyph.UsagePart]
     let analytics: AnalyticsPanelState
     let toastOnReset: Bool

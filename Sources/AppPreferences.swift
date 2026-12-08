@@ -173,10 +173,6 @@ final class AppPreferences {
             defaults.set(newValue.rawValue, forKey: "claudeUsageDisplayMode")
         }
     }
-    var cursorLane: CursorMenuBarLane {
-        get { CursorMenuBarLane(rawValue: defaults.string(forKey: "cursorMenuBarLane") ?? "") ?? .off }
-        set { defaults.set(newValue.rawValue, forKey: "cursorMenuBarLane") }
-    }
     var toolbarDisplayStyle: ToolbarDisplayStyle {
         get {
             ToolbarDisplayStyle(rawValue: defaults.string(forKey: toolbarDisplayStyleDefaultsKey) ?? "") ?? .detailed

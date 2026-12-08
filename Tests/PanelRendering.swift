@@ -73,25 +73,30 @@ struct PanelRendering {
                 if name == "settings-health" {
                     let elements = descendants(view)
                     let labels = elements.compactMap { $0 as? NSTextField }
-                    let expected = ["Codex codex-auth, OK", "Claude Session, Signed out", "Claude Usage, Unavailable", "App Notifications, Allowed", "App Update, Current"]
+                    let expected = ["Codex codex-auth, OK", "Claude Session, Signed out", "Claude Usage, Unavailable", "Cursor Usage, On Cursor", "App Notifications, Allowed", "App Update, Current"]
                     for label in expected {
                         precondition(labels.contains { $0.isAccessibilityElement() && $0.accessibilityLabel() == label }, "Missing health check \(label)")
                     }
                     let statusHeader = labels.first { $0.stringValue == "Status" }!
                     let timeHeader = labels.first { $0.stringValue == "Last updated" }!
                     precondition(statusHeader.frame.maxX < timeHeader.frame.minX)
-                    for (status, date) in [("Codex Refresh, Ready", now), ("Cursor Usage, Unavailable", now.addingTimeInterval(-900))] {
-                        let time = date.formatted(date: .numeric, time: .shortened)
-                        let value = labels.first { $0.accessibilityLabel() == "\(status), last updated \(time)" }!
-                        let timestamp = labels.first { $0.superview === value.superview && $0.stringValue == time }!
-                        precondition(timestamp.frame.minX == timeHeader.frame.minX && timestamp.frame.minY == value.frame.minY)
-                    }
+                    let time = now.formatted(date: .numeric, time: .shortened)
+                    let value = labels.first { $0.accessibilityLabel() == "Codex Refresh, Ready, last updated \(time)" }!
+                    let timestamp = labels.first { $0.superview === value.superview && $0.stringValue == time }!
+                    precondition(timestamp.frame.minX == timeHeader.frame.minX && timestamp.frame.minY == value.frame.minY)
                     if let scroll = elements.compactMap({ $0 as? NSScrollView }).first, let document = scroll.documentView {
                         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height)))
                         scroll.reflectScrolledClipView(scroll.contentView)
                     }
                 }
                 if name == "settings" {
+                    let tiles = descendants(view).compactMap { $0 as? TileView }
+                    for (label, action) in [("Usage Dashboard", SettingsPanelAction.openCursorUsage),
+                                            ("Import Usage CSV…", .importCursorUsage)] {
+                        settingsAction = nil
+                        precondition(tiles.first { $0.accessibilityLabel() == label }?.accessibilityPerformPress() == true)
+                        precondition(settingsAction == action)
+                    }
                     let buttons = descendants(view).compactMap { $0 as? NSButton }
                     for (name, action) in [("Edit Usage reminder", SettingsPanelAction.editUsageReminder),
                                            ("Edit Auto-switch", .editAutoSwitch), ("Auto-resume", .editAutoResume),
@@ -170,11 +175,7 @@ struct PanelRendering {
                     HealthStatus(title: "Usage", value: healthError ? "Unavailable" : "Ready", tone: healthError ? .orange : .green,
                                  updatedAt: healthError ? nil : now)
                 ],
-                cursor: scenario == "empty" ? [] : [
-                    HealthStatus(title: "Usage", value: healthError ? "Unavailable" : "Ready", tone: healthError ? .orange : .green,
-                                 detail: healthError ? "Sign in to Cursor CLI with agent login" : nil,
-                                 updatedAt: healthError ? now.addingTimeInterval(-900) : now)
-                ],
+                cursor: scenario == "empty" ? [] : [HealthStatus(title: "Usage", value: "On Cursor", tone: .neutral)],
                 notifications: HealthStatus(title: "Notifications", value: "Allowed", tone: .green),
                 update: HealthStatus(title: "Update", value: "Current", tone: .green)
             ),
@@ -183,8 +184,7 @@ struct PanelRendering {
             activeRefreshInterval: 5, idleRefreshInterval: 30, accountLabels: ["active@example.com": "A", "backup@example.com": "B"],
             claude: ClaudePanelState(accounts: claude, lastError: nil, updatedText: "just now", isSwitching: false, isClaimingReset: false),
             codexUsageByEmail: ["active@example.com": usage],
-            cursor: CursorUsageState(isInstalled: scenario != "empty", snapshot: CursorUsageSnapshot(membership: "pro", planUsed: 12, autoUsed: 3, apiUsed: 39, resetAt: now.addingTimeInterval(25 * 86400)), error: nil, updatedAt: now),
-            cursorLane: .both,
+            cursor: CursorUsageState(isInstalled: scenario != "empty"),
             menuBarPreview: [.init(logo: "logo-openai", text: "81% 64%", isLow: false, lines: [["5h", "81%", "2h"], ["7d", "64%", "3d"]]), .init(logo: "logo-claude", text: "68% 53%", isLow: false, lines: [["5h", "68%", "30m"], ["7d", "53%", "4d"]])],
             analytics: AnalyticsPanelState(snapshot: scenario == "loading" ? nil : analytics(now: now), status: AnalyticsScanStatus(isScanning: scenario == "loading", processedBytes: 1024, totalBytes: 4096, lastError: scenario == "error" ? "Synthetic read error" : nil), period: .month),
             toastOnReset: true, confettiOnReset: true, reopenOnSameDesktop: true

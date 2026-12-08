@@ -84,23 +84,6 @@ extension AppDelegate {
                 parts.append((.init(logo: "logo-claude", text: account.needsLogin ? "Sign in" : remainingPercentText( percent), isLow: account.needsLogin || (percent ?? 100) < 10, reset: reset), "Claude \(account.title) \(remainingPercentText( percent)) left"))
             }
         }
-        if preferences.cursorLane != .off, let snapshot = cursor.state.snapshot {
-            let auto = snapshot.autoUsed.map { 100 - $0 }
-            let api = snapshot.apiUsed.map { 100 - $0 }
-            switch preferences.cursorLane {
-            case .both:
-                if let auto, let api {
-                    parts.append((.init(logo: "logo-cursor", text: "\(auto)% \(api)%", isLow: min(auto, api) < 10, lines: [["Auto", "\(auto)%", MenuBarGlyph.relativeReset(snapshot.resetAt) ?? ""], ["API", "\(api)%", MenuBarGlyph.relativeReset(snapshot.resetAt) ?? ""]]), "Cursor Auto \(auto)%, API \(api)% left"))
-                }
-            case .auto, .api:
-                let isAuto = preferences.cursorLane == .auto
-                if let left = isAuto ? auto : api {
-                    parts.append((.init(logo: "logo-cursor", text: "\(left)%", isLow: left < 10, reset: MenuBarGlyph.relativeReset(snapshot.resetAt)), "Cursor \(isAuto ? "Auto" : "API") \(left)% left"))
-                }
-            case .off:
-                break
-            }
-        }
         return parts
     }
 
@@ -219,11 +202,6 @@ extension AppDelegate {
             }
             if let remaining = account.weeklyRemaining {
                 limits.append(WatchedLimit(key: "claude|\(account.id)|7d", title: "Claude \(account.title) 7d", remaining: remaining))
-            }
-        }
-        if let snapshot = cursor.state.snapshot {
-            for (name, used) in [("Auto", snapshot.autoUsed), ("API", snapshot.apiUsed)] {
-                if let used { limits.append(WatchedLimit(key: "cursor|\(name)", title: "Cursor \(name)", remaining: 100 - used)) }
             }
         }
         return limits

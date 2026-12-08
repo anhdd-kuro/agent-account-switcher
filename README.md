@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/readme-hero.png" alt="Agent Account Switcher: the Accounts panel with Codex, Claude and Cursor limits, next to the menu bar item" width="100%">
+  <img src="assets/readme-hero.png" alt="Agent Account Switcher Accounts panel and menu bar preview" width="100%">
 </p>
 
 <h1 align="center">Agent Account Switcher</h1>
 
 <p align="center">
-  Codex, Claude Code and Cursor limits in one Mac menu bar app.<br>
+  Codex and Claude Code limits in the Mac menu bar.<br>
   See what’s left on every account and switch Codex or Claude accounts in one click.
 </p>
 
@@ -38,7 +38,7 @@ If you use Codex with more than one ChatGPT account, you know the routine: a lim
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="assets/screenshot-accounts.png" alt="Accounts tab with Codex, Claude and Cursor sections, each account’s 5-hour and weekly bars"></td>
+    <td width="33%" valign="top"><img src="assets/screenshot-accounts.png" alt="Accounts preview with Codex, Claude and Cursor sections"></td>
     <td width="33%" valign="top"><img src="assets/screenshot-analytics.png" alt="Analytics tab with monthly token totals by source, top models, an activity heatmap and a usage trend"></td>
     <td width="33%" valign="top"><img src="assets/screenshot-settings.png" alt="Settings tab with per-provider menu bar options, a menu bar preview and automation switches"></td>
   </tr>
@@ -69,6 +69,10 @@ The **Accounts** tab lists Codex and Claude Code subscription logins in separate
 - The token owner is checked with Anthropic before a login is saved, so a stale `~/.claude.json` cannot mix accounts.
 - **Add Claude Account** opens Terminal with `claude auth login`; the new login is saved automatically. Inactive logins refresh their own tokens.
 - Profiles from the earlier Python `claude-switcher` are imported on first launch.
+
+## Cursor usage
+
+In the **Accounts** or **Settings** tab, **Usage Dashboard** opens [Cursor Usage](https://cursor.com/dashboard/usage) in your browser. To add token counts to Analytics, export a CSV from the dashboard and select **Import Usage CSV…** in Settings. The app reads the selected file locally.
 
 ## Analytics tab (fork addition)
 

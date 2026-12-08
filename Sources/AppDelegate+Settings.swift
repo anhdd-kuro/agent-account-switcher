@@ -53,9 +53,10 @@ extension AppDelegate {
         case .claudeUsageOff:
             preferences.claudeUsageMode = .off
             refreshUI()
-        case .cursorBarOff, .cursorBarAuto, .cursorBarApi, .cursorBarBoth:
-            preferences.cursorLane = action == .cursorBarAuto ? .auto : action == .cursorBarApi ? .api : action == .cursorBarBoth ? .both : .off
-            refreshUI()
+        case .openCursorUsage:
+            NSWorkspace.shared.open(URL(string: "https://cursor.com/dashboard/usage")!)
+        case .importCursorUsage:
+            chooseCursorUsageCSV()
         case .testCelebration:
             Celebration.celebrate([WatchedLimit(key: "test", title: "Claude 5h", remaining: 100)], anchor: statusItem.button?.window?.frame)
         case .toggleReopenOnSameDesktop:
@@ -104,6 +105,29 @@ extension AppDelegate {
         }
         if accountPanel?.isVisible == true {
             refreshAccountPanelContentIfVisible()
+        }
+    }
+
+    func chooseCursorUsageCSV() {
+        closeAccountPanel()
+        let picker = NSOpenPanel()
+        picker.title = "Import Cursor Usage CSV"
+        picker.prompt = "Import"
+        picker.allowedContentTypes = [.commaSeparatedText]
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        picker.begin { [weak self] response in
+            guard response == .OK, let url = picker.url, let self else { return }
+            self.analytics.importCursorCSV(at: url) { [weak self] result in
+                switch result {
+                case .success(let count):
+                    let message = count == 1 ? "Read 1 token usage row." : "Read \(count) token usage rows."
+                    self?.showAlert(title: "Cursor Usage Imported", message: message)
+                case .failure(let error):
+                    self?.showAlert(title: "Couldn’t Import Cursor Usage", message: error.localizedDescription)
+                }
+            }
         }
     }
 

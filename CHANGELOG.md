@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Remove Cursor from the menu bar. Open plan usage in the Cursor dashboard and import a usage CSV in Settings to add token counts to Analytics.
+
 ## 3.0 - 2026-09-28
 
 A full redesign in the macOS 27 Liquid Glass design language.

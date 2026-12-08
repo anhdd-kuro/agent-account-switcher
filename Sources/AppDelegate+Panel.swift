@@ -132,7 +132,7 @@ extension AppDelegate {
             accountLabels: Dictionary(uniqueKeysWithValues: accounts.map { ($0.email, toolbarLabel(for: $0)) }),
             claude: ClaudePanelState(accounts: claude.accounts, lastError: claude.lastError, updatedText: claude.updatedText,
                                      isSwitching: claude.isSwitching, isClaimingReset: claude.isClaimingReset),
-            codexUsageByEmail: directUsageSnapshotsByEmail, cursor: cursor.state, cursorLane: preferences.cursorLane,
+            codexUsageByEmail: directUsageSnapshotsByEmail, cursor: cursor.state,
             menuBarPreview: menuBarUsageParts().map(\.part),
             analytics: AnalyticsPanelState(snapshot: analytics.snapshot, status: analytics.status, period: analytics.period),
             toastOnReset: Celebration.toastEnabled, confettiOnReset: Celebration.confettiEnabled,
@@ -243,15 +243,6 @@ extension AppDelegate {
         } else {
             claudeUsage = ("Ready", .green)
         }
-        let cursorState = cursor.state
-        let cursorStatus: HealthStatus
-        if let error = cursorState.error {
-            cursorStatus = HealthStatus(title: "Usage", value: "Unavailable", tone: .orange, detail: error, updatedAt: cursorState.updatedAt)
-        } else if cursorState.snapshot != nil {
-            cursorStatus = HealthStatus(title: "Usage", value: "Ready", tone: .green, updatedAt: cursorState.updatedAt)
-        } else {
-            cursorStatus = HealthStatus(title: "Usage", value: "Checking", tone: .orange)
-        }
         return PanelHealth(
             codex: [
                 HealthStatus(
@@ -271,7 +262,7 @@ extension AppDelegate {
                 HealthStatus(title: "Usage", value: claudeUsage.value, tone: claudeUsage.tone,
                              detail: claudeUsageIssue, updatedAt: claude.lastUpdatedAt)
             ],
-            cursor: cursorState.isInstalled ? [cursorStatus] : [],
+            cursor: cursor.state.isInstalled ? [HealthStatus(title: "Usage", value: "On Cursor", tone: .neutral)] : [],
             notifications: HealthStatus(title: "Notifications", value: notificationHealthTitle, tone: notificationHealthTone),
             update: HealthStatus(title: "Update", value: updateHealthTitle, tone: updateHealthTone)
         )
