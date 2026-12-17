@@ -158,6 +158,7 @@ final class TileView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard action != nil, let hit = super.hitTest(point) else { return super.hitTest(point) }
+        if let label = hit as? NSTextField, !label.isEditable, !label.isSelectable { return self }
         return hit is NSControl ? hit : self
     }
 
@@ -740,6 +741,7 @@ enum MenuBarGlyph {
         let isLow: Bool
         var reset: String? = nil
         var lines: [[String]]? = nil
+        var spinnerFrame: Int? = nil
     }
     static func relativeReset(_ date: Date?) -> String? {
         guard let date else { return nil }
@@ -782,12 +784,17 @@ enum MenuBarGlyph {
             if index > 0 {
                 title.append(NSAttributedString(string: compact ? "  |  " : "   |   ", attributes: [.font: font, .foregroundColor: separatorColor]))
             }
-            if let image = logo(part.logo, size: fontSize + 2, color: part.logo == "logo-claude" ? claudeOrange : textColor) {
+            let iconSize = fontSize + 2
+            let image = part.spinnerFrame.map { spinner(frame: $0, color: part.logo == "logo-claude" ? claudeOrange : textColor, diameter: iconSize) }
+                ?? logo(part.logo, size: iconSize, color: part.logo == "logo-claude" ? claudeOrange : textColor)
+            if let image {
                 let attachment = NSTextAttachment()
                 attachment.image = image
                 attachment.bounds = NSRect(x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
                 title.append(NSAttributedString(attachment: attachment))
-                title.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: compact ? 1 : 3]))
+                if !part.text.isEmpty || part.lines != nil {
+                    title.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: compact ? 1 : 3]))
+                }
             }
             if let lines = part.lines {
                 let stacked = stackedImage(lines, fontSize: fontSize, color: part.isLow ? lowColor : textColor, dimColor: separatorColor)

@@ -29,6 +29,8 @@ enum ProcessRunner {
         _ arguments: [String],
         environment: [String: String],
         input: Data? = nil,
+        workingDirectory: URL? = nil,
+        includeStandardError: Bool = true,
         timeout: TimeInterval = 15
     ) -> CommandResult {
         let process = Process()
@@ -41,8 +43,9 @@ enum ProcessRunner {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = environment
+        process.currentDirectoryURL = workingDirectory
         process.standardOutput = outputPipe
-        process.standardError = outputPipe
+        process.standardError = includeStandardError ? outputPipe : FileHandle.nullDevice
         process.standardInput = inputPipe
         process.terminationHandler = { _ in exited.signal() }
 
@@ -85,18 +88,45 @@ enum ProcessRunner {
     }
 }
 
-enum LastKnownGoodSnapshotPolicy {
-    static func merged<Key: Hashable, Value>(
-        current: [Key: Value],
-        successful: [Key: Value],
-        validKeys: Set<Key>
-    ) -> [Key: Value] {
-        var merged = current.filter { validKeys.contains($0.key) }
-        for (key, value) in successful where validKeys.contains(key) {
-            merged[key] = value
-        }
-        return merged
-    }
+enum SignInTerminal {
+    // The CLI runs in an app-created .command window. Leave it open on failure
+    // and target the same Terminal tab after the shell has exited on success.
+    static let closeOnSuccess = #"""
+        login_status=$?
+        if [[ $login_status -eq 0 ]] && device=$(/usr/bin/tty); then
+            /usr/bin/nohup /usr/bin/osascript - "$device" >/dev/null 2>&1 <<'APPLESCRIPT' &!
+        on run argv
+            set loginTTY to item 1 of argv
+            tell application id "com.apple.Terminal"
+                set loginWindowID to missing value
+                repeat with candidate in windows
+                    if (count of tabs of candidate) is 1 then
+                        if tty of tab 1 of candidate is loginTTY then
+                            set loginWindowID to id of candidate
+                            exit repeat
+                        end if
+                    end if
+                end repeat
+                if loginWindowID is missing value then return
+                repeat 25 times
+                    if not (exists window id loginWindowID) then return
+                    set loginWindow to window id loginWindowID
+                    if (count of tabs of loginWindow) is not 1 then return
+                    set loginTab to tab 1 of loginWindow
+                    set currentTTY to tty of loginTab
+                    if currentTTY is not loginTTY and currentTTY is not "" then return
+                    if not busy of loginTab then
+                        close loginWindow
+                        return
+                    end if
+                    delay 0.2
+                end repeat
+            end tell
+        end run
+        APPLESCRIPT
+        fi
+        exit $login_status
+        """# + "\n"
 }
 
 enum ComputerUsePluginLocator {
@@ -127,46 +157,5 @@ enum ComputerUsePluginLocator {
                 .appendingPathComponent(".codex/plugins/cache/openai-bundled/computer-use", isDirectory: true),
             fileManager: fileManager
         )
-    }
-}
-
-enum AuthBackupPruner {
-    @discardableResult
-    static func prune(in directory: URL, keepingPerAccount keepCount: Int = 10, fileManager: FileManager = .default) -> Int {
-        guard keepCount >= 0,
-              let files = try? fileManager.contentsOfDirectory(
-                  at: directory,
-                  includingPropertiesForKeys: [.contentModificationDateKey],
-                  options: [.skipsHiddenFiles]
-              ) else {
-            return 0
-        }
-
-        let backups = files.filter { $0.lastPathComponent.contains(".auth.json.bak.") }
-        let grouped = Dictionary(grouping: backups) { url in
-            url.lastPathComponent.components(separatedBy: ".bak.").first ?? url.lastPathComponent
-        }
-
-        var removed = 0
-        for group in grouped.values {
-            let ordered = group.sorted { left, right in
-                let leftStamp = Int(left.lastPathComponent.components(separatedBy: ".bak.").last ?? "") ?? 0
-                let rightStamp = Int(right.lastPathComponent.components(separatedBy: ".bak.").last ?? "") ?? 0
-                if leftStamp != rightStamp { return leftStamp > rightStamp }
-                let leftDate = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let rightDate = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return leftDate > rightDate
-            }
-
-            for staleURL in ordered.dropFirst(keepCount) {
-                do {
-                    try fileManager.removeItem(at: staleURL)
-                    removed += 1
-                } catch {
-                    continue
-                }
-            }
-        }
-        return removed
     }
 }

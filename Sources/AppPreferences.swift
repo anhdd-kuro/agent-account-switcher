@@ -12,34 +12,15 @@ enum ToolbarDisplayStyle: String {
     case compact
 }
 
-enum AutoSwitchMode: String {
-    case off
-    case ask
-    case threshold
-    case zero
-}
-
-enum AutoResumeMode: String {
-    case off
-    case ask
-    case idle5
-    case idle10
-    case always
-}
-
 final class AppPreferences {
     private let labelsDefaultsKey = "accountDisplayLabels"
+    private let claudeLabelsDefaultsKey = "claudeDisplayLabels"
+    private let cursorLabelDefaultsKey = "cursorDisplayLabel"
     private let remindersEnabledDefaultsKey = "usageReminderEnabled"
     private let reminderThresholdDefaultsKey = "usageReminderThreshold"
-    private let autoSwitchEnabledDefaultsKey = "autoSwitchEnabled"
-    private let autoSwitchThresholdDefaultsKey = "autoSwitchThreshold"
-    private let autoSwitchModeDefaultsKey = "autoSwitchMode"
-    private let autoResumeModeDefaultsKey = "autoResumeMode"
-    private let autoResumePromptDefaultsKey = "autoResumePrompt"
     private let confirmBeforeSwitchingDefaultsKey = "confirmBeforeSwitching"
     private let refreshIntervalDefaultsKey = "refreshIntervalSeconds"
     private let idleRefreshIntervalDefaultsKey = "idleRefreshIntervalSeconds"
-    private let protectFrontmostCodexDefaultsKey = "protectFrontmostCodex"
     private let toolbarDisplayStyleDefaultsKey = "toolbarDisplayStyle"
     private var labelsCache: [String: String]?
     private let defaults: UserDefaults
@@ -64,60 +45,6 @@ final class AppPreferences {
         }
         set {
             defaults.set(max(1, min(99, newValue)), forKey: reminderThresholdDefaultsKey)
-        }
-    }
-    var autoSwitchEnabled: Bool {
-        get {
-            if defaults.object(forKey: autoSwitchModeDefaultsKey) != nil {
-                return autoSwitchMode != .off
-            }
-            return defaults.bool(forKey: autoSwitchEnabledDefaultsKey)
-        }
-        set {
-            defaults.set(newValue, forKey: autoSwitchEnabledDefaultsKey)
-            autoSwitchMode = newValue ? .ask : .off
-        }
-    }
-    var autoSwitchMode: AutoSwitchMode {
-        get {
-            if let rawValue = defaults.string(forKey: autoSwitchModeDefaultsKey),
-               let mode = AutoSwitchMode(rawValue: rawValue) {
-                return mode
-            }
-            return defaults.bool(forKey: autoSwitchEnabledDefaultsKey) ? .ask : .off
-        }
-        set {
-            defaults.set(newValue.rawValue, forKey: autoSwitchModeDefaultsKey)
-            defaults.set(newValue != .off, forKey: autoSwitchEnabledDefaultsKey)
-        }
-    }
-    var autoSwitchThreshold: Int {
-        get {
-            let stored = defaults.integer(forKey: autoSwitchThresholdDefaultsKey)
-            return stored == 0 ? 10 : max(1, min(99, stored))
-        }
-        set {
-            defaults.set(max(1, min(99, newValue)), forKey: autoSwitchThresholdDefaultsKey)
-        }
-    }
-    var autoResumeMode: AutoResumeMode {
-        get {
-            AutoResumeMode(rawValue: defaults.string(forKey: autoResumeModeDefaultsKey) ?? "") ?? .off
-        }
-        set {
-            defaults.set(newValue.rawValue, forKey: autoResumeModeDefaultsKey)
-        }
-    }
-    var autoResumePrompt: String {
-        get {
-            let stored = defaults.string(forKey: autoResumePromptDefaultsKey) ?? ""
-            return stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Carry on working from where you left off."
-                : stored
-        }
-        set {
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(trimmed.isEmpty ? "Carry on working from where you left off." : trimmed, forKey: autoResumePromptDefaultsKey)
         }
     }
     var confirmBeforeSwitching: Bool {
@@ -146,17 +73,6 @@ final class AppPreferences {
             defaults.set(normalizedRefreshInterval(newValue), forKey: idleRefreshIntervalDefaultsKey)
         }
     }
-    var protectFrontmostCodex: Bool {
-        get {
-            if defaults.object(forKey: protectFrontmostCodexDefaultsKey) == nil {
-                return false
-            }
-            return defaults.bool(forKey: protectFrontmostCodexDefaultsKey)
-        }
-        set {
-            defaults.set(newValue, forKey: protectFrontmostCodexDefaultsKey)
-        }
-    }
     var usageMode: UsageDisplayMode {
         get {
             UsageDisplayMode(rawValue: defaults.string(forKey: "usageDisplayMode") ?? "") ?? .fiveHour
@@ -165,14 +81,56 @@ final class AppPreferences {
             defaults.set(newValue.rawValue, forKey: "usageDisplayMode")
         }
     }
+
     var claudeUsageMode: UsageDisplayMode {
-        get {
-            UsageDisplayMode(rawValue: defaults.string(forKey: "claudeUsageDisplayMode") ?? "") ?? .fiveHour
+        get { UsageDisplayMode(rawValue: defaults.string(forKey: "claudeUsageDisplayMode") ?? "") ?? .fiveHour }
+        set { defaults.set(newValue.rawValue, forKey: "claudeUsageDisplayMode") }
+    }
+
+    var selectedClaudeDirectory: URL? {
+        get { claudeDirectory(from: defaults.string(forKey: "claudeSelectedDirectory")) }
+        set { defaults.set(newValue?.standardizedFileURL.path, forKey: "claudeSelectedDirectory") }
+    }
+
+    var claudeTerminalProfileEnabled: Bool {
+        get { defaults.bool(forKey: "claudeTerminalProfileEnabled") }
+        set { defaults.set(newValue, forKey: "claudeTerminalProfileEnabled") }
+    }
+
+    func savedClaudeDirectory(for account: ClaudeUsageImport.Account) -> URL? {
+        claudeDirectory(from: defaults.string(forKey: "claudeDirectory.\(account.rawValue)"))
+    }
+
+    func savedClaudeProfile(for account: ClaudeUsageImport.Account) -> ClaudeAccountSummary? {
+        guard let data = defaults.data(forKey: "claudeProfile.\(account.rawValue)") else { return nil }
+        return try? PropertyListDecoder().decode(ClaudeAccountSummary.self, from: data)
+    }
+
+    func rememberClaudeDirectory(_ directory: URL, for account: ClaudeUsageImport.Account, profile: ClaudeAccountSummary? = nil) {
+        let standardized = directory.standardizedFileURL
+        for other in ClaudeUsageImport.Account.allCases where other != account && savedClaudeDirectory(for: other) == standardized {
+            defaults.removeObject(forKey: "claudeDirectory.\(other.rawValue)")
+            defaults.removeObject(forKey: "claudeProfile.\(other.rawValue)")
         }
-        set {
-            defaults.set(newValue.rawValue, forKey: "claudeUsageDisplayMode")
+        defaults.set(standardized.path, forKey: "claudeDirectory.\(account.rawValue)")
+        if let profile, let data = try? PropertyListEncoder().encode(profile) {
+            defaults.set(data, forKey: "claudeProfile.\(account.rawValue)")
         }
     }
+
+    private func claudeDirectory(from path: String?) -> URL? {
+        guard let path, path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    }
+
+    func showsClaudeQuotaInMenuBar(_ account: ClaudeUsageImport.Account, active: ClaudeUsageImport.Account?) -> Bool {
+        defaults.object(forKey: "claudeMenuBarQuota.\(account.rawValue)") as? Bool ?? (account == active)
+    }
+
+    func setClaudeQuotaInMenuBar(_ shows: Bool, for account: ClaudeUsageImport.Account) {
+        defaults.set(shows, forKey: "claudeMenuBarQuota.\(account.rawValue)")
+    }
+
     var toolbarDisplayStyle: ToolbarDisplayStyle {
         get {
             ToolbarDisplayStyle(rawValue: defaults.string(forKey: toolbarDisplayStyleDefaultsKey) ?? "") ?? .detailed
@@ -230,4 +188,13 @@ final class AppPreferences {
         return labels
     }
 
+    var claudeDisplayLabels: [String: String] {
+        get { defaults.dictionary(forKey: claudeLabelsDefaultsKey) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: claudeLabelsDefaultsKey) }
+    }
+
+    var cursorDisplayLabel: String? {
+        get { defaults.string(forKey: cursorLabelDefaultsKey) }
+        set { defaults.set(newValue, forKey: cursorLabelDefaultsKey) }
+    }
 }

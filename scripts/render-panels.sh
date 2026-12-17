@@ -7,7 +7,7 @@ SOURCES=()
 for source in "$ROOT_DIR"/Sources/*Panel*.swift; do
   [[ "$(basename "$source")" == AppDelegate* ]] || SOURCES+=("$source")
 done
-for name in Models AppPreferences CodexModels CodexUsageText UsageDateFormatters ClaudeModels ClaudeResets AuthenticationSupport CursorModels AnalyticsModels AnalyticsSupport; do
+for name in Models AppPreferences CodexModels CodexUsageText UsageDateFormatters ClaudeModels ClaudeStatusline ClaudeUsageImport CursorModels AnalyticsModels AnalyticsSupport; do
   SOURCES+=("$ROOT_DIR/Sources/$name.swift")
 done
 /usr/bin/xcrun swiftc "${SOURCES[@]}" "$ROOT_DIR/Tests/PanelRendering.swift" \

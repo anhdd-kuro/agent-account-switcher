@@ -8,7 +8,7 @@ Terms used in this repo and where they live. Read this before choosing where a c
 |---|---|---|
 | AI Account Switcher | The menu-bar app (bundle `com.mohamedfuad.codexaccountswitcher`, executable `CodexAccountSwitcher`). Renamed from Codex Account Switcher in this fork. | `/Applications/AI Account Switcher.app` |
 | Panel | The floating window opened from the status item. Four tabs: Accounts, Analytics, Resets, Settings. | `AccountPanelView.swift` |
-| Status item | The Codex and Claude menu-bar display with logos, remaining percentages and reset times. | `AppDelegate+StatusItem.swift` (`menuBarUsageParts`) |
+| Status item | The menu-bar text: Codex logo, remaining percent and reset time. | `AppDelegate+StatusItem.swift` (`menuBarUsageParts`) |
 | Lifecycle monitor | Helper launched by a LaunchAgent that starts or stops the app with ChatGPT ("Follow ChatGPT"). | `LifecycleMonitor.swift` |
 | Route B | Non-executing prototype that stores a provider profile id only. | `RouteBPanelView.swift`, `RouteBProviderProfile` |
 
@@ -17,15 +17,15 @@ Terms used in this repo and where they live. Read this before choosing where a c
 | Term | Meaning |
 |---|---|
 | Codex account | A ChatGPT login managed by `codex-auth`; switching rewrites Codex's auth and relaunches ChatGPT. |
-| Claude account / profile | A Claude Code login identified by email plus organisation id; credentials live in the Keychain item Claude Code uses. `ClaudeModels.swift`, `ClaudeAccountStore.swift`. |
+| Claude account / profile | The current sign-in reported by Claude Code. `ClaudeCLI.swift`. |
 | Active account | The account Codex or Claude Code is currently using; shown first with a green dot, others dimmed. |
 | 5h / 5-hour window | Short rolling limit. Absent for ChatGPT Pro and Business premium ("prolite") seats. |
-| Weekly / 7d window | Rolling weekly limit, shown for every plan. |
+| Weekly / 7d window | Rolling weekly limit, displayed when Codex reports it. |
 | Remaining | 100 minus used. The UI always shows remaining. |
-| Plan type | `plan_type` in the Codex usage response; the source of truth for `hasFiveHourLimit`. |
+| Plan type | `planType` in the Codex App Server response; the source of truth for `hasFiveHourLimit`. |
 | Premium seat | A Team or Business seat with larger limits ("Claude Team 5x", prolite). |
 | Reset credit | A redeemable token that resets Codex limits early; the Resets tab verifies redemption. |
-| Claude reset | A Claude limit reset (full, 5-hour or weekly) from Anthropic's `cedar_ember` grants or the weekly `juniper_tide` 5-hour reset; listed and used from the Resets tab. `ClaudeResets.swift`. |
+| Claude reset | A limit reset managed in [Claude Settings > Usage](https://claude.ai/settings/usage), linked from the Resets tab. |
 
 ## Analytics
 
@@ -33,7 +33,7 @@ Terms used in this repo and where they live. Read this before choosing where a c
 |---|---|
 | TokenTracker | The MIT app this feature is ported from. Credited in the README. |
 | Bucket | Token totals for one UTC half hour, source and model. |
-| Source | `codex`, `claude` or `cursor`. Cursor token counts come from a user-imported usage CSV. |
+| Source | `codex`, `claude` or `cursor`. Cursor has no local logs; its tokens come from a user-imported account usage export. |
 | File cursor | Inode, byte offset and head/tail fingerprints per log file; lets scans read only new bytes and detect rewrites. |
 | Rollout | A Codex session log, `.jsonl` or `.jsonl.zst`. |
 | Dedup set | Hashed message ids so replayed or forked sessions are not double counted. |
@@ -49,8 +49,6 @@ Terms used in this repo and where they live. Read this before choosing where a c
 |---|---|
 | Limit reset celebration | Toast plus fireworks when a window that was at or below 20% remaining refills by 50 points or more. `LimitResetWatcher`, `Celebration`. |
 | Near the limit | At or below 20% remaining at some point since the last reset. |
-| Auto-switch | Switches Codex and Claude accounts when remaining drops below a threshold. |
-| Auto-resume | Sends a prompt to continue the Codex task after a switch. |
 | Usage reminder | A notification when a window runs low. |
 | Confirm before switching | First click arms a switch, second confirms it. |
 | Panel state | `AccountPanelState`, the complete value used to render and compare panel updates. Actions are separate callbacks. |

@@ -2,79 +2,8 @@ import AppKit
 import Foundation
 
 extension AppDelegate {
-    func checkForUpdates(from anchor: NSView?) {
-        guard let url = URL(string: "https://api.github.com/repos/lordydord/Codex-Account-Switcher/releases/latest") else { return }
-        let checking = settingsPopoverMessage("Checking for updates…", width: 292)
-        let pending = showSettingsPopover(from: anchor, title: "Updates", rows: [checking], primary: nil, cancel: "Close")
-        updateHealthTitle = "Checking"
-        updateHealthTone = .orange
-        refreshAccountPanelContentIfVisible()
-
-        var request = URLRequest(url: url)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        URLSession.shared.dataTask(with: request) { [weak self, weak anchor, weak pending] data, _, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                defer { self.refreshAccountPanelContentIfVisible() }
-
-                func showResult(_ message: String, releaseURL: URL? = nil) {
-                    guard let pending, pending === self.settingsPopover, pending.isShown else { return }
-                    let result = self.settingsPopoverMessage(message, width: 292)
-                    self.showSettingsPopover(from: anchor, title: "Updates", rows: [result],
-                                             primary: releaseURL == nil ? nil : "Open Release", cancel: "Close") {
-                        if let releaseURL { NSWorkspace.shared.open(releaseURL) }
-                        return nil
-                    }
-                }
-
-                if let error {
-                    self.updateHealthTitle = "Error"
-                    self.updateHealthTone = .red
-                    showResult(error.localizedDescription)
-                    return
-                }
-
-                guard let data,
-                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tag = object["tag_name"] as? String else {
-                    self.updateHealthTitle = "Unknown"
-                    self.updateHealthTone = .orange
-                    showResult("GitHub did not return a readable release.")
-                    return
-                }
-
-                let latestVersion = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                let currentVersion = self.currentAppVersion()
-                if self.version(latestVersion, isNewerThan: currentVersion) {
-                    self.updateHealthTitle = tag
-                    self.updateHealthTone = .orange
-                    let releaseURL = (object["html_url"] as? String).flatMap(URL.init(string:))
-                    showResult("Version \(tag) is available.", releaseURL: releaseURL)
-                } else {
-                    self.updateHealthTitle = "Current"
-                    self.updateHealthTone = .green
-                    showResult("Version \(currentVersion) is up to date.")
-                }
-            }
-        }.resume()
-    }
-
     func currentAppVersion() -> String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-    }
-
-    func version(_ left: String, isNewerThan right: String) -> Bool {
-        let leftParts = left.split(separator: ".").map { Int($0) ?? 0 }
-        let rightParts = right.split(separator: ".").map { Int($0) ?? 0 }
-        let count = max(leftParts.count, rightParts.count)
-        for index in 0..<count {
-            let leftValue = index < leftParts.count ? leftParts[index] : 0
-            let rightValue = index < rightParts.count ? rightParts[index] : 0
-            if leftValue != rightValue {
-                return leftValue > rightValue
-            }
-        }
-        return false
     }
 
     func recordSwitch(from: CodexAccount?, to: CodexAccount?, automatic: Bool, reason: String, result: String) {
@@ -134,6 +63,7 @@ extension AppDelegate {
         let version = currentAppVersion()
         let auth = commands.codexAuthPath() == nil ? "missing" : "available"
         let desktop = FileManager.default.fileExists(atPath: DesktopApplication.path) ? DesktopApplication.name : "missing"
+        let claudeCLI = ClaudeCLI.executable() == nil ? "missing" : "available"
         let entries = switchHistory().prefix(12).map { entry in
             let stamp = DateFormatter.diagnosticStamp.string(from: entry.date)
             return "\(stamp) | \(entry.fromLabel)->\(entry.toLabel) | \(entry.automatic ? "automatic" : "manual") | \(entry.reason) | \(entry.result)"
@@ -151,9 +81,11 @@ extension AppDelegate {
             "codex-auth: \(auth)",
             "desktop: \(desktop)",
             "saved accounts: \(accounts.count)",
-            "auto switch: \(preferences.autoSwitchMode.rawValue)",
-            "auto resume: \(preferences.autoResumeMode.rawValue)",
             "refresh: \(lastUpdatedText())",
+            "Claude CLI: \(claudeCLI)",
+            "Claude signed in: \(claude.active != nil)",
+            "Claude session check: \(claude.updatedText)",
+            "Cursor: \(cursor.state.isInstalled ? "installed" : "not detected")",
             "switch history:"
         ] + (entries.isEmpty ? ["none"] : entries) + [
             "reset history:"

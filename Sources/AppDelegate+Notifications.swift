@@ -6,31 +6,7 @@ extension AppDelegate {
     func configureNotifications() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let switchNow = UNNotificationAction(
-            identifier: switchNowActionIdentifier,
-            title: "Switch Now",
-            options: [.foreground]
-        )
-        let later = UNNotificationAction(identifier: "LATER", title: "Later", options: [])
-        let switchCategory = UNNotificationCategory(
-            identifier: autoSwitchNotificationCategory,
-            actions: [switchNow, later],
-            intentIdentifiers: [],
-            options: []
-        )
-        let resumeNow = UNNotificationAction(
-            identifier: resumeNowActionIdentifier,
-            title: "Resume Now",
-            options: [.foreground]
-        )
-        let cancelResume = UNNotificationAction(identifier: cancelResumeActionIdentifier, title: "Cancel", options: [])
-        let resumeCategory = UNNotificationCategory(
-            identifier: resumeNotificationCategory,
-            actions: [resumeNow, cancelResume],
-            intentIdentifiers: [],
-            options: []
-        )
-        center.setNotificationCategories([switchCategory, resumeCategory])
+        center.setNotificationCategories([])
         center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
             self?.refreshNotificationHealth(rebuildVisiblePanel: true)
         }
@@ -70,8 +46,6 @@ extension AppDelegate {
         title: String,
         subtitle: String,
         body: String,
-        categoryIdentifier: String? = nil,
-        userInfo: [AnyHashable: Any] = [:],
         completion: ((String?) -> Void)? = nil
     ) {
         ensureNotificationAuthorization { [weak self] isAuthorized, message in
@@ -87,10 +61,6 @@ extension AppDelegate {
             content.title = title
             content.subtitle = subtitle
             content.body = body
-            content.userInfo = userInfo
-            if let categoryIdentifier {
-                content.categoryIdentifier = categoryIdentifier
-            }
             content.sound = .default
             let request = UNNotificationRequest(
                 identifier: "codex-usage-\(UUID().uuidString)",
@@ -169,35 +139,4 @@ extension AppDelegate {
         }
     }
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        defer { completionHandler() }
-        switch response.actionIdentifier {
-        case switchNowActionIdentifier:
-            if let profileID = response.notification.request.content.userInfo["claudeProfileID"] as? String {
-                DispatchQueue.main.async { [weak self] in self?.switchClaudeAccount(profileID) }
-                return
-            }
-            guard let targetEmail = response.notification.request.content.userInfo["targetEmail"] as? String else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.switchTo(query: targetEmail, allowAutoResume: true)
-            }
-        case resumeNowActionIdentifier:
-            let token = response.notification.request.content.userInfo["resumeToken"] as? String
-            DispatchQueue.main.async { [weak self] in
-                self?.cancelPendingResume(token: token)
-                self?.resumeCodexTask(submit: true, promptForPermission: true)
-            }
-        case cancelResumeActionIdentifier:
-            let token = response.notification.request.content.userInfo["resumeToken"] as? String
-            DispatchQueue.main.async { [weak self] in
-                self?.cancelPendingResume(token: token)
-            }
-        default:
-            return
-        }
-    }
 }

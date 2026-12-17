@@ -6,7 +6,7 @@ TEST_BUILD_DIR="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/codex-account-switcher-tes
 trap '/bin/rm -rf "$TEST_BUILD_DIR"' EXIT
 
 PURE_SOURCES=()
-for name in AppInfrastructure HTTPClient AuthenticationSupport RefreshPolicy LimitResetWatcher CodexAuthSupport CodexModels CodexUsageText UsageDateFormatters CodexAuthStore CodexClient CodexCommands CodexAuthListTable DesktopApplication AppPreferences; do
+for name in AppInfrastructure RefreshPolicy LimitResetWatcher CodexAuthSupport CodexModels CodexUsageCache CodexResetBalanceCache CodexUsageText UsageDateFormatters CodexClient CodexCommands CodexAuthListTable DesktopApplication AppPreferences; do
   PURE_SOURCES+=("$ROOT_DIR/Sources/$name.swift")
 done
 for source in "$ROOT_DIR"/Sources/Analytics*.swift; do

@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Remove Cursor from the menu bar. Open plan usage in the Cursor dashboard and import a usage CSV in Settings to add token counts to Analytics.
+- Use the official Codex CLI for active-account usage and reset credits, and run the local account registry helper offline.
+- Show Claude Code quota from the optional local status line. Open Claude resets and Cursor plan usage on their official dashboards. Import Cursor Analytics from a user-selected CSV.
+- Remove the Cursor icon from the menu bar and its display setting.
+- Retire auto-switch, auto-resume and Best next.
+- Read saved Codex accounts' quota on manual Refresh and automatically every 15 minutes, in isolated temporary Codex homes without refresh tokens.
 
 ## 3.0 - 2026-09-28
 

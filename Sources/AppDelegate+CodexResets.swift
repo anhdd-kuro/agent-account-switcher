@@ -10,31 +10,20 @@ extension AppDelegate {
     }
 
     func refreshResetCreditsIfNeeded(force: Bool) {
-        guard !demoMode, !isRedeemingReset, !isRefreshingResetCredits else { return }
+        guard !demoMode, !isSwitching, !isRedeemingReset, !isRefreshingResetCredits else { return }
         guard RefreshPolicy.shouldRefresh(
             lastRefresh: lastResetCreditsRefreshAt,
             ttl: resetCreditsRefreshInterval,
             force: force
         ) else { return }
-
-        let accountSnapshot = accounts
-        guard !accountSnapshot.isEmpty else { return }
-        isRefreshingResetCredits = true
-        Task {
-            let refreshed = await codex.fetchResetCredits(for: accountSnapshot)
-            await MainActor.run {
-                self.isRefreshingResetCredits = false
-                self.lastResetCreditsRefreshAt = Date()
-                self.resetCreditsByEmail = refreshed
-                self.refreshUI()
-            }
-        }
+        refreshAccounts(force: true)
     }
 
     func redeemResetCreditFromPanel(email: String, creditID: String) {
         guard
-            let account = accounts.first(where: { $0.email == email }),
-            let credit = resetCreditsByEmail[email]?.credits.first(where: { $0.id == creditID })
+            CodexClient.verifiedActiveEmail(in: accounts) == email,
+            let account = accounts.first(where: { $0.email == email && $0.isActive }),
+            let credit = resetCreditsByEmail[email]?.availableCredits.first(where: { $0.id == creditID })
         else {
             showAlert(title: "Reset unavailable", message: "The selected reset credit could not be found. Refresh the switcher and try again.")
             return
@@ -67,20 +56,18 @@ extension AppDelegate {
     }
 
     func redeemResetCredit(account: CodexAccount, credit: ResetCredit) {
-        guard !isRedeemingReset else { return }
-        guard case .success(let auth) = codexAuthStore.savedAuth(forEmail: account.email) else {
-            showAlert(title: "Reset failed", message: "The saved ChatGPT session for this account could not be read.")
-            return
-        }
+        guard !demoMode, !isSwitching, !isRedeemingReset,
+              CodexClient.verifiedActiveEmail(in: accounts) == account.email else { return }
 
         closeAccountPanel()
         let label = toolbarLabel(for: account)
-        let creditBefore = resetCreditsByEmail[account.email]?.displayCount
+        let displayedCreditCount = resetCreditsByEmail[account.email]?.displayCount
         isRedeemingReset = true
+        codexResetBalanceCache.invalidate(for: account)
         beginStatusAnimation(title: "Resetting")
 
         Task {
-            let result = await self.codex.consumeResetCredit(using: auth, creditID: credit.id)
+            let result = await self.codex.consumeResetCredit(email: account.email, creditID: credit.id)
             switch result {
             case .failure(let message):
                 await MainActor.run {
@@ -90,37 +77,44 @@ extension AppDelegate {
                     self.recordReset(
                         label: label,
                         result: "failed",
-                        creditBefore: creditBefore,
+                        creditBefore: displayedCreditCount,
                         creditAfter: nil,
                         usage: nil,
                         detail: message
                     )
                     self.showAlert(title: "Reset failed", message: message)
                     self.setResetStatus(nil)
-                    self.refreshUI()
+                    self.refreshAccounts(force: true)
                 }
 
-            case .success(let receipt):
+            case .success(let receipt), .unconfirmed(let receipt):
+                let accepted: Bool
+                if case .success = result { accepted = true } else { accepted = false }
+                let creditBefore = receipt.creditCountBefore ?? displayedCreditCount
                 await MainActor.run {
                     _ = self.beginStatusAnimation(title: "Verifying")
                 }
 
                 let verification = await self.verifyResetRedemption(
-                    auth: auth,
-                    previousCreditCount: creditBefore,
+                    email: account.email,
                     receipt: receipt
                 )
 
                 await MainActor.run {
-                    if let resetSnapshot = verification.resetSnapshot {
+                    if let resetSnapshot = verification.resetSnapshot,
+                       CodexClient.verifiedActiveEmail(in: self.accounts) == account.email {
                         self.resetCreditsByEmail[account.email] = resetSnapshot
                         self.lastResetCreditsRefreshAt = Date()
+                        if verification.creditConfirmed {
+                            self.codexResetBalanceCache.record(resetSnapshot, for: account)
+                        }
                     }
-                    if let usageSnapshot = verification.usageSnapshot {
+                    if let usageSnapshot = verification.usageSnapshot,
+                       CodexClient.verifiedActiveEmail(in: self.accounts) == account.email {
                         self.applyDirectUsage(usageSnapshot, toEmail: account.email)
+                        self.lastUpdatedAt = Date()
+                        self.lastError = nil
                     }
-                    self.lastUpdatedAt = Date()
-                    self.lastError = nil
                     self.isRedeemingReset = false
 
                     let creditAfter = verification.resetSnapshot?.displayCount
@@ -134,7 +128,7 @@ extension AppDelegate {
                         creditBefore: creditBefore,
                         creditAfter: creditAfter,
                         usage: verification.usageSnapshot,
-                        detail: verification.detail
+                        detail: accepted || confirmed ? verification.detail : "Spend outcome uncertain. \(verification.detail)"
                     )
                     self.refreshUI()
 
@@ -150,16 +144,11 @@ extension AppDelegate {
                             )
                         )
                     } else {
-                        self.scheduleResetFollowUps(
-                            auth: auth,
-                            label: label,
-                            previousCreditCount: creditBefore,
-                            receipt: receipt
-                        )
                         self.showAlert(
-                            title: "Reset accepted — verification pending",
+                            title: accepted ? "Reset accepted" : "Reset outcome pending",
                             message: self.resetPendingMessage(
                                 label: label,
+                                accepted: accepted,
                                 creditBefore: creditBefore,
                                 creditAfter: creditAfter,
                                 usage: verification.usageSnapshot,
@@ -170,88 +159,64 @@ extension AppDelegate {
 
                     self.setResetStatus(nil)
                     self.refreshUI()
-                    self.scheduleAllResetCreditsRefresh()
+                    self.refreshAccounts(force: true)
                 }
             }
         }
     }
 
-    func verifyResetRedemption(
-        auth: SavedAccountAuth,
-        previousCreditCount: Int?,
-        receipt: ResetConsumeReceipt
-    ) async -> ResetVerificationOutcome {
-        let delays: [TimeInterval] = [0, 0.8, 1.5, 3.0]
+    func verifyResetRedemption(email: String, receipt: ResetConsumeReceipt) async -> ResetVerificationOutcome {
+        let delays: [TimeInterval] = [0, 0.8, 1.5, 3]
         var latestReset: ResetCreditsSnapshot?
         var latestUsage: DirectUsageSnapshot?
-        var creditConfirmed = false
-        var usageConfirmed = false
-        var details: [String] = []
+        var confirmation = ResetConfirmation(currentCreditCount: nil, receipt: receipt, usage: nil)
+        var attempts = 0
 
-        for (index, delay) in delays.enumerated() {
+        for delay in delays {
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-
-            async let resetResult = codex.fetchResetCredits(using: auth)
-            async let usageResult = codex.fetchDirectUsage(using: auth)
-            let (resolvedReset, resolvedUsage) = await (resetResult, usageResult)
-
-            switch resolvedReset {
-            case .success(let snapshot):
+            let status = await codex.fetchVerifiedStatus(email: email)
+            attempts += 1
+            if case .success(let snapshot) = status.resets {
                 latestReset = snapshot
-                if snapshot.displayCount != nil || previousCreditCount == nil {
-                    creditConfirmed = ResetConfirmation(previousCreditCount: previousCreditCount, currentCreditCount: snapshot.displayCount, receipt: receipt, usage: nil).creditConfirmed
-                }
-            case .loginRequired:
-                details.append("credit check \(index + 1): sign-in required")
-            case .failure(let message):
-                details.append("credit check \(index + 1): \(message)")
             }
-
-            switch resolvedUsage {
-            case .success(let snapshot):
+            if case .success(let snapshot) = status.usage {
                 latestUsage = snapshot
-                usageConfirmed = ResetConfirmation(previousCreditCount: previousCreditCount, currentCreditCount: nil, receipt: receipt, usage: snapshot).usageConfirmed
-            case .failure(let message):
-                details.append("usage check \(index + 1): \(message)")
             }
-
-            if creditConfirmed && usageConfirmed {
-                return ResetVerificationOutcome(
-                    resetSnapshot: latestReset,
-                    usageSnapshot: latestUsage,
-                    creditConfirmed: true,
-                    usageConfirmed: true,
-                    attempts: index + 1,
-                    detail: "Backend credit and usage windows confirmed."
-                )
-            }
+            confirmation = ResetConfirmation(currentCreditCount: latestReset?.displayCount, receipt: receipt, usage: latestUsage)
+            if confirmation.creditConfirmed && confirmation.usageConfirmed { break }
+            // App Server errors already have their own bounded timeout. Wait for
+            // the normal refresh when a read fails or the account changes.
+            guard case .success = status.usage, case .success = status.resets else { break }
         }
 
-        let status = [
-            creditConfirmed ? "credit confirmed" : "credit not yet confirmed",
-            usageConfirmed ? "usage confirmed" : "usage not yet confirmed"
-        ].joined(separator: "; ")
-        let detail = details.isEmpty ? status : "\(status). \(details.suffix(2).joined(separator: "; "))"
+        let detail = [
+            confirmation.creditConfirmed ? "credit confirmed" : "credit verification pending",
+            confirmation.usageConfirmed ? "usage confirmed" : "usage verification pending"
+        ].joined(separator: ", ")
         return ResetVerificationOutcome(
             resetSnapshot: latestReset,
             usageSnapshot: latestUsage,
-            creditConfirmed: creditConfirmed,
-            usageConfirmed: usageConfirmed,
-            attempts: delays.count,
+            creditConfirmed: confirmation.creditConfirmed,
+            usageConfirmed: confirmation.usageConfirmed,
+            attempts: attempts,
             detail: detail
         )
     }
 
     func applyDirectUsage(_ usage: DirectUsageSnapshot, toEmail email: String) {
         directUsageSnapshotsByEmail[email] = usage
+        if let active = accounts.first(where: { $0.isActive && $0.email == email }) {
+            codexUsageCache.record(usage, for: active)
+        }
         accounts = applyingDirectUsageSnapshots(to: accounts)
     }
 
     func applyingDirectUsageSnapshots(to source: [CodexAccount]) -> [CodexAccount] {
         source.map { account in
-            directUsageSnapshotsByEmail[account.email].map { account.applying($0) } ?? account
+            guard account.isActive, let usage = directUsageSnapshotsByEmail[account.email] else { return account }
+            return account.applying(usage)
         }
     }
 
@@ -269,12 +234,16 @@ extension AppDelegate {
 
     func resetPendingMessage(
         label: String,
+        accepted: Bool,
         creditBefore: Int?,
         creditAfter: Int?,
         usage: DirectUsageSnapshot?,
         detail: String
     ) -> String {
-        "ChatGPT accepted the reset request for account \(label), but both the credit count and live usage window have not agreed yet.\n\n\(resetUsageSummary(usage))\n\(resetCreditChangeText(before: creditBefore, after: creditAfter))\n\nThe switcher will retry silently. \(detail)"
+        let status = accepted
+            ? "ChatGPT accepted the reset for account \(label). Usage and credit readings are still updating."
+            : "Codex could not confirm whether it spent the credit for account \(label). Refresh to check the available credits."
+        return "\(status)\n\n\(resetUsageSummary(usage))\n\(resetCreditChangeText(before: creditBefore, after: creditAfter))\n\n\(detail)"
     }
 
     func resetCreditChangeText(before: Int?, after: Int?) -> String {
@@ -290,98 +259,9 @@ extension AppDelegate {
 
     func resetUsageSummary(_ usage: DirectUsageSnapshot?) -> String {
         guard let usage else { return "Live usage is still being checked." }
-        return "5-hour: \(usage.fiveHour.remainingPercent)% remaining · Weekly: \(usage.weekly.remainingPercent)% remaining"
-    }
-
-    func scheduleResetFollowUps(
-        auth: SavedAccountAuth,
-        label: String,
-        previousCreditCount: Int?,
-        receipt: ResetConsumeReceipt
-    ) {
-        runResetFollowUp(
-            auth: auth,
-            label: label,
-            previousCreditCount: previousCreditCount,
-            receipt: receipt,
-            remainingDelays: [8, 22, 60, 120]
-        )
-    }
-
-    func runResetFollowUp(
-        auth: SavedAccountAuth,
-        label: String,
-        previousCreditCount: Int?,
-        receipt: ResetConsumeReceipt,
-        remainingDelays: [TimeInterval]
-    ) {
-        guard let delay = remainingDelays.first else { return }
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            async let pendingReset = self.codex.fetchResetCredits(using: auth)
-            async let pendingUsage = self.codex.fetchDirectUsage(using: auth)
-            let (resetResult, usageResult) = await (pendingReset, pendingUsage)
-            let resetSnapshot: ResetCreditsSnapshot?
-            let usageSnapshot: DirectUsageSnapshot?
-
-            switch resetResult {
-            case .success(let snapshot): resetSnapshot = snapshot
-            case .loginRequired, .failure: resetSnapshot = nil
-            }
-            switch usageResult {
-            case .success(let snapshot): usageSnapshot = snapshot
-            case .failure: usageSnapshot = nil
-            }
-
-            let confirmation = ResetConfirmation(previousCreditCount: previousCreditCount, currentCreditCount: resetSnapshot?.displayCount, receipt: receipt, usage: usageSnapshot)
-            let creditConfirmed = confirmation.creditConfirmed
-            let usageConfirmed = confirmation.usageConfirmed
-
-            await MainActor.run {
-                if let resetSnapshot {
-                    self.resetCreditsByEmail[auth.email] = resetSnapshot
-                    self.lastResetCreditsRefreshAt = Date()
-                }
-                if let usageSnapshot {
-                    self.applyDirectUsage(usageSnapshot, toEmail: auth.email)
-                    self.lastUpdatedAt = Date()
-                }
-                self.refreshUI()
-
-                if creditConfirmed && usageConfirmed {
-                    self.recordReset(
-                        label: label,
-                        result: "confirmed-later",
-                        creditBefore: previousCreditCount,
-                        creditAfter: resetSnapshot?.displayCount,
-                        usage: usageSnapshot,
-                        detail: "Silent follow-up confirmed the backend credit and usage windows."
-                    )
-                } else {
-                    self.runResetFollowUp(
-                        auth: auth,
-                        label: label,
-                        previousCreditCount: previousCreditCount,
-                        receipt: receipt,
-                        remainingDelays: Array(remainingDelays.dropFirst())
-                    )
-                }
-            }
-        }
-    }
-
-    func scheduleAllResetCreditsRefresh() {
-        let accountSnapshot = accounts
-        Task {
-            try? await Task.sleep(nanoseconds: 45_000_000_000)
-            let refreshed = await self.codex.fetchResetCredits(for: accountSnapshot)
-            await MainActor.run {
-                for (email, snapshot) in refreshed where snapshot.lastError == nil {
-                    self.resetCreditsByEmail[email] = snapshot
-                }
-                self.lastResetCreditsRefreshAt = Date()
-                self.refreshUI()
-            }
-        }
+        var readings: [String] = []
+        if usage.fiveHourReported { readings.append("5-hour: \(usage.fiveHour.remainingPercent)% remaining") }
+        if usage.weeklyReported { readings.append("Weekly: \(usage.weekly.remainingPercent)% remaining") }
+        return readings.joined(separator: " · ")
     }
 }

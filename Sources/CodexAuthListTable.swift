@@ -1,7 +1,7 @@
 import Foundation
 
 // Older codex-auth versions lack --json. Only local identity columns are used;
-// usage always comes from the app's authenticated endpoint.
+// usage is read through the official Codex App Server.
 enum CodexAuthListTable {
     static func parse(_ output: String) -> [CodexAccount] {
         output.split(whereSeparator: \.isNewline).compactMap { line in

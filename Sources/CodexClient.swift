@@ -1,283 +1,509 @@
+import CoreFoundation
+import CryptoKit
+import Darwin
 import Foundation
 
 final class CodexClient {
-    private let authStore: CodexAuthStore
+    typealias Status = (usage: DirectUsageFetchResult, resets: ResetCreditsFetchResult)
 
-    init(authStore: CodexAuthStore) { self.authStore = authStore }
+    private let commands: CodexCommands
+    private let executable: String?
+    private let timeout: TimeInterval
+    private let defaults: UserDefaults
+    private let queue = DispatchQueue(label: "CodexAppServer", qos: .utility)
+    private var redemptionAttempts: [Redemption: RedemptionAttempt] = [:]
 
-    func fetchDirectUsage(for accounts: [CodexAccount]) async -> [String: DirectUsageSnapshot] {
-        let refreshed = await withTaskGroup(of: (String, DirectUsageSnapshot)?.self) { group in
-            for account in accounts {
-                group.addTask {
-                    // An expired token is renewed by Codex when the account is next used; sending it only earns a 401.
-                    guard case .success(let auth) = self.authStore.savedAuth(forEmail: account.email),
-                          !AccessTokenClaims.isExpired(auth.accessToken) else { return nil }
-                    guard case .success(let usage) = await self.fetchDirectUsage(using: auth) else { return nil }
-                    return (account.email, usage)
-                }
-            }
-            var resolved: [(String, DirectUsageSnapshot)] = []
-            for await result in group {
-                if let result { resolved.append(result) }
-            }
-            return resolved
+    private struct Redemption: Hashable {
+        let email: String
+        let creditID: String
+
+        var defaultsKey: String {
+            let digest = SHA256.hash(data: Data("\(email)\u{0}\(creditID)".utf8))
+            return "codexResetRedemption.v1." + digest.map { String(format: "%02x", $0) }.joined()
         }
-        return Dictionary(uniqueKeysWithValues: refreshed)
     }
 
-    func fetchDirectUsage(using auth: SavedAccountAuth) async -> DirectUsageFetchResult {
-        guard let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else {
-            return .failure("usage endpoint URL is invalid")
+    private struct RedemptionAttempt {
+        let key: UUID
+        let baseline: ResetConsumeReceipt
+    }
+
+    init(commands: CodexCommands = CodexCommands(), executable: String? = nil,
+         timeout: TimeInterval = 20, defaults: UserDefaults = .standard) {
+        self.commands = commands
+        self.executable = executable
+        self.timeout = timeout
+        self.defaults = defaults
+    }
+
+    static func verifiedActiveEmail(in accounts: [CodexAccount]) -> String? {
+        let active = accounts.filter(\.isActive)
+        guard active.count == 1, let email = active.first?.email, !email.isEmpty else { return nil }
+        // App Server identifies ChatGPT accounts by email, without a workspace ID.
+        guard accounts.filter({ $0.email.caseInsensitiveCompare(email) == .orderedSame }).count == 1 else { return nil }
+        return email
+    }
+
+    func fetchStatus(for accounts: [CodexAccount]) async -> (
+        usage: [String: DirectUsageSnapshot], resets: [String: ResetCreditsSnapshot], usageError: String?
+    ) {
+        let identityError = "Codex App Server could not verify a unique active account."
+        var resets: [String: ResetCreditsSnapshot] = [:]
+        for account in accounts {
+            resets[account.email] = notice(account.isActive
+                ? identityError
+                : "Switch to this account to check reset credits.")
         }
+        guard let email = Self.verifiedActiveEmail(in: accounts) else { return ([:], resets, identityError) }
+        let status = await fetchVerifiedStatus(email: email)
+        let usage: [String: DirectUsageSnapshot]
+        let usageError: String?
+        switch status.usage {
+        case .success(let snapshot):
+            usage = [email: snapshot]
+            usageError = nil
+        case .failure(let message):
+            usage = [:]
+            usageError = message
+        }
+        switch status.resets {
+        case .success(let snapshot): resets[email] = snapshot
+        case .loginRequired: resets[email] = .loginRequired
+        case .failure(let message): resets[email] = notice(message)
+        }
+        return (usage, resets, usageError)
+    }
 
-        let request = authenticatedRequest(url: url, auth: auth, method: "GET", timeout: 12)
+    func fetchVerifiedStatus(email: String) async -> Status {
+        await perform {
+            do {
+                let server = try self.connect()
+                let planType = try server.verify(email: email)
+                let result = try server.request("account/rateLimits/read")
+                return Self.parseStatus(result, planType: planType)
+            } catch {
+                return (.failure(error.localizedDescription), self.resetError(error))
+            }
+        }
+    }
 
-        let payload: HTTPPayload
+    // Manual Refresh and the slower automatic saved-account read supply a listing.
+    // Never switch the shared login, refresh its credentials, or publish inactive reset credits.
+    func savedUsage(listing: String, export: (URL) -> Bool) -> [String: DirectUsageSnapshot] {
+        guard let rows = CodexAuthListJSON.parse(listing) else { return [:] }
+        let grouped = Dictionary(grouping: rows) { $0.email.lowercased() }
+        let candidates = rows.filter { !$0.isActive && grouped[$0.email.lowercased()]?.count == 1 && $0.accountKey?.isEmpty == false }
+        guard !candidates.isEmpty else { return [:] }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("codex-quota-" + UUID().uuidString)
+        let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         do {
-            payload = try await HTTPClient.send(request, retries: 1)
-        } catch {
-            return .failure(error.localizedDescription)
-        }
-        guard payload.statusCode == 200 else {
-            return .failure("usage endpoint returned \(payload.statusCode)")
-        }
-        return parseDirectUsageResponse(payload.data)
-    }
-
-    func parseDirectUsageResponse(_ responseData: Data) -> DirectUsageFetchResult {
-        guard
-            let object = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any],
-            let rateLimit = object["rate_limit"] as? [String: Any]
-        else {
-            return .failure("usage endpoint returned incomplete rate-limit data")
-        }
-
-        typealias ParsedWindow = (snapshot: UsageLimitWindowSnapshot, duration: Int?)
-        func parsedWindow(_ raw: Any?) -> ParsedWindow? {
-            guard
-                let window = raw as? [String: Any],
-                let usedPercent = integerValue(window["used_percent"])
-            else {
-                return nil
+            try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: permissions)
+            defer { try? files.removeItem(at: root) }
+            let exports = root.appendingPathComponent("exports")
+            try files.createDirectory(at: exports, withIntermediateDirectories: false, attributes: permissions)
+            guard export(exports) else { return [:] }
+            let logins = candidates.compactMap { row -> (String, Data)? in
+                guard let key = row.accountKey, let data = Self.sessionLogin(key: key, in: exports) else { return nil }
+                return (row.email, data)
             }
-            let resetAt = integerValue(window["reset_at"]).map {
-                Date(timeIntervalSince1970: TimeInterval($0))
-            }
-            return (
-                UsageLimitWindowSnapshot(
-                    remainingPercent: 100 - max(0, min(100, usedPercent)),
-                    resetAt: resetAt
-                ),
-                integerValue(window["limit_window_seconds"])
-            )
-        }
-
-        let primary = parsedWindow(rateLimit["primary_window"])
-        let secondary = parsedWindow(rateLimit["secondary_window"])
-        guard primary != nil || secondary != nil else {
-            return .failure("usage endpoint returned incomplete rate-limit data")
-        }
-
-        let fullUnusedWindow = UsageLimitWindowSnapshot(remainingPercent: 100, resetAt: nil)
-        let fiveHour: UsageLimitWindowSnapshot
-        let weekly: UsageLimitWindowSnapshot
-
-        if let primary, let secondary {
-            if let primaryDuration = primary.duration, let secondaryDuration = secondary.duration {
-                if primaryDuration <= secondaryDuration {
-                    fiveHour = primary.snapshot
-                    weekly = secondary.snapshot
-                } else {
-                    fiveHour = secondary.snapshot
-                    weekly = primary.snapshot
-                }
-            } else {
-                // Preserve the established backend ordering when duration metadata
-                // is unavailable: primary is the short window, secondary is weekly.
-                fiveHour = primary.snapshot
-                weekly = secondary.snapshot
-            }
-        } else if let only = primary ?? secondary {
-            // Directly after a reset ChatGPT may omit a window until that window is
-            // first used. An absent window is therefore full, not an error or stale 0%.
-            if let duration = only.duration, duration >= 86_400 {
-                fiveHour = fullUnusedWindow
-                weekly = only.snapshot
-            } else {
-                fiveHour = only.snapshot
-                weekly = fullUnusedWindow
-            }
-        } else {
-            return .failure("usage endpoint returned incomplete rate-limit data")
-        }
-
-        return .success(DirectUsageSnapshot(
-            fiveHour: fiveHour,
-            weekly: weekly,
-            planType: object["plan_type"] as? String
-        ))
-    }
-
-    func integerValue(_ value: Any?) -> Int? {
-        if let value = value as? Int { return value }
-        if let value = value as? NSNumber { return value.intValue }
-        if let value = value as? String { return Int(value) }
-        return nil
-    }
-
-    func fetchResetCredits(for accounts: [CodexAccount]) async -> [String: ResetCreditsSnapshot] {
-        var results: [String: ResetCreditsSnapshot] = [:]
-        let batchSize = 3
-        var startIndex = 0
-
-        while startIndex < accounts.count {
-            let endIndex = min(startIndex + batchSize, accounts.count)
-            let batch = Array(accounts[startIndex..<endIndex])
-            let batchResults = await withTaskGroup(of: (String, ResetCreditsSnapshot).self) { group in
-                for account in batch {
-                    group.addTask {
-                        let snapshot: ResetCreditsSnapshot
-                        switch self.authStore.savedAuth(forEmail: account.email) {
-                        case .success(let auth) where AccessTokenClaims.isExpired(auth.accessToken):
-                            snapshot = .loginRequired
-                        case .success(let auth):
-                            switch await self.fetchResetCredits(using: auth) {
-                            case .success(let fetched):
-                                snapshot = fetched
-                            case .loginRequired:
-                                snapshot = .loginRequired
-                            case .failure(let message):
-                                snapshot = ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "just now", lastError: message)
-                            }
-                        case .failure(let message):
-                            snapshot = ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "never", lastError: message)
-                        }
-                        return (account.email, snapshot)
+            try files.removeItem(at: exports)
+            var usage: [String: DirectUsageSnapshot] = [:]
+            for (email, login) in logins {
+                do {
+                    let home = root.appendingPathComponent(UUID().uuidString)
+                    try files.createDirectory(at: home, withIntermediateDirectories: false, attributes: permissions)
+                    defer { try? files.removeItem(at: home) }
+                    try login.write(to: home.appendingPathComponent("auth.json"), options: .withoutOverwriting)
+                    let server = try connect(home: home)
+                    let plan = try server.verify(email: email)
+                    let result = try server.request("account/rateLimits/read")
+                    if case .success(let snapshot) = Self.parseStatus(result, planType: plan).usage {
+                        usage[email] = snapshot
                     }
-                }
-                var resolved: [(String, ResetCreditsSnapshot)] = []
-                for await result in group { resolved.append(result) }
-                return resolved
+                } catch { continue }
             }
-            for (email, snapshot) in batchResults { results[email] = snapshot }
-            startIndex = endIndex
-        }
-        return results
+            return usage
+        } catch { return [:] }
     }
 
-    func consumeResetCredit(using auth: SavedAccountAuth, creditID: String) async -> ResetCreditRedemptionResult {
-        guard !creditID.isEmpty else {
-            return .failure("The selected reset credit is missing its backend id.")
-        }
-        guard let url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume") else {
-            return .failure("Reset consume endpoint URL is invalid.")
-        }
-
-        var request = authenticatedRequest(url: url, auth: auth, method: "POST", timeout: 20)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let body: [String: Any] = [
-            "credit_id": creditID,
-            "redeem_request_id": UUID().uuidString
-        ]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
-            return .failure("Could not prepare the reset request.")
-        }
-        request.httpBody = bodyData
-
-        let payload: HTTPPayload
-        do {
-            // A reset POST is deliberately never retried: an ambiguous response must not spend two credits.
-            payload = try await HTTPClient.send(request, retries: 0)
-        } catch {
-            return .failure(error.localizedDescription)
-        }
-        guard payload.statusCode == 200 else {
-            return .failure("Reset endpoint returned \(payload.statusCode). No credit was treated as redeemed.")
-        }
-        return parseResetConsumeResponse(payload.data)
+    private static func sessionLogin(key: String, in directory: URL) -> Data? {
+        // codex-auth names exported snapshots by the unpadded base64url account key.
+        let name = Data(key.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+        let file = directory.appendingPathComponent(name + ".auth.json")
+        guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let data = try? Data(contentsOf: file),
+              let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (auth["auth_mode"] as? String ?? "chatgpt") == "chatgpt",
+              let tokens = auth["tokens"] as? [String: Any],
+              let access = tokens["access_token"] as? String, !access.isEmpty,
+              let identity = tokens["id_token"] as? String, !identity.isEmpty else { return nil }
+        // A temporary CLI must never rotate a saved login's single-use refresh token.
+        var session = tokens.filter { ["id_token", "access_token", "account_id"].contains($0.key) }
+        session["refresh_token"] = ""
+        var login: [String: Any] = ["auth_mode": "chatgpt", "tokens": session]
+        login["last_refresh"] = auth["last_refresh"]
+        return try? JSONSerialization.data(withJSONObject: login)
     }
 
-    func parseResetConsumeResponse(_ responseData: Data) -> ResetCreditRedemptionResult {
-        guard let object = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
-            return .failure("Reset endpoint returned HTTP 200 but did not provide readable confirmation.")
+    func isVerifiedLogin(email: String) async -> Bool {
+        await perform {
+            do {
+                let server = try self.connect()
+                _ = try server.verify(email: email)
+                return true
+            } catch {
+                return false
+            }
         }
-        let code = (object["code"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let windows: Int
-        if let value = integerValue(object["windows_reset"]) {
-            windows = value
-        } else if let values = object["windows_reset"] as? [Any] {
-            windows = values.count
-        } else {
-            windows = 0
+    }
+
+    func consumeResetCredit(email: String, creditID: String) async -> ResetCreditRedemptionResult {
+        guard !creditID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .failure("Codex App Server did not provide a usable reset credit ID.")
         }
-        let successFlag = object["success"] as? Bool ?? false
-        let acceptedCodes = ["ok", "reset", "success", "rate_limits_reset", "reset_applied"]
-        let codeAccepted = acceptedCodes.contains(code.lowercased())
-        guard successFlag || windows > 0 || codeAccepted else {
-            return .failure("Reset endpoint returned HTTP 200 without confirming that any rate-limit window was reset.")
+        return await perform {
+            do {
+                let server = try self.connect()
+                let planType = try server.verify(email: email)
+                let before = Self.parseStatus(try server.request("account/rateLimits/read"), planType: planType)
+                guard case .success(let creditSnapshot) = before.resets,
+                      creditSnapshot.availableCredits.contains(where: { $0.id == creditID && ($0.expiresAt ?? .distantFuture) > Date() }),
+                      creditSnapshot.displayCount != 0 else {
+                    return .failure("The selected reset credit is no longer available. Refresh the reset list.")
+                }
+                _ = try server.verify(email: email)
+
+                let attempt = Redemption(email: email.lowercased(), creditID: creditID)
+                let usageBefore: DirectUsageSnapshot?
+                if case .success(let snapshot) = before.usage { usageBefore = snapshot } else { usageBefore = nil }
+                let storedKey = self.defaults.string(forKey: attempt.defaultsKey).flatMap(UUID.init(uuidString:))
+                let record = self.redemptionAttempts[attempt] ?? RedemptionAttempt(
+                    key: storedKey ?? UUID(),
+                    baseline: ResetConsumeReceipt(usageBefore: usageBefore, creditCountBefore: creditSnapshot.displayCount)
+                )
+                self.redemptionAttempts[attempt] = record
+                self.defaults.set(record.key.uuidString, forKey: attempt.defaultsKey)
+                // A dropped response may follow a successful spend. A manual retry
+                // uses this same key, and never substitutes another credit ID.
+                let result: [String: Any]
+                do {
+                    result = try server.request("account/rateLimitResetCredit/consume", params: [
+                        "idempotencyKey": record.key.uuidString,
+                        "creditId": creditID
+                    ])
+                } catch {
+                    if let failure = error as? CodexAppServerError, failure == .unsupported {
+                        self.clearRedemption(attempt)
+                        return .failure(failure.localizedDescription)
+                    }
+                    return .unconfirmed(record.baseline)
+                }
+
+                switch result["outcome"] as? String {
+                case "reset", "alreadyRedeemed":
+                    return .success(record.baseline)
+                case "nothingToReset":
+                    self.clearRedemption(attempt)
+                    return .failure("Codex reported no eligible rate-limit window to reset.")
+                case "noCredit":
+                    self.clearRedemption(attempt)
+                    return .failure("Codex reported no earned reset credit available.")
+                default:
+                    return .unconfirmed(record.baseline)
+                }
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func clearRedemption(_ attempt: Redemption) {
+        redemptionAttempts.removeValue(forKey: attempt)
+        defaults.removeObject(forKey: attempt.defaultsKey)
+    }
+
+    private func connect(home: URL? = nil) throws -> CodexAppServerSession {
+        guard let path = executable ?? commands.codexCLIPath() else {
+            throw CodexAppServerError.unavailable
+        }
+        var environment = commands.appServerEnvironment()
+        if let home {
+            environment["CODEX_HOME"] = home.path
+            environment["HOME"] = home.path
+        }
+        let server = try CodexAppServerSession(path: path, environment: environment, timeout: timeout, directory: home)
+        _ = try server.request("initialize", params: [
+            "clientInfo": ["name": "ai_account_switcher", "title": "AI Account Switcher", "version": "3.0"]
+        ])
+        try server.send(["method": "initialized", "params": [:]])
+        return server
+    }
+
+    private func perform<T>(_ operation: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: operation()) }
+        }
+    }
+
+    private func resetError(_ error: Error) -> ResetCreditsFetchResult {
+        (error as? CodexAppServerError) == .loginRequired ? .loginRequired : .failure(error.localizedDescription)
+    }
+
+    private func notice(_ message: String) -> ResetCreditsSnapshot {
+        ResetCreditsSnapshot(availableCount: nil, credits: [], lastUpdatedText: "never", lastError: message)
+    }
+
+    static func parseStatus(_ result: [String: Any], planType: String?) -> Status {
+        // Do not show another model's quota as the aggregate Codex rate limit.
+        let legacy = result["rateLimits"] as? [String: Any]
+        let safeLegacy = legacy.flatMap { bucket in
+            bucket["limitId"] == nil || bucket["limitId"] is NSNull || bucket["limitId"] as? String == "codex" ? bucket : nil
+        }
+        let identified = (result["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
+        let usage = parseUsage(identified ?? safeLegacy, planType: planType)
+        return (usage, parseCredits(result["rateLimitResetCredits"]))
+    }
+
+    private static func parseUsage(_ bucket: [String: Any]?, planType: String?) -> DirectUsageFetchResult {
+        let rawPlan = bucket?["planType"] as? String ?? planType
+        let hasFiveHourLimit = CodexAccount.hasFiveHourLimit(plan: "", planType: rawPlan)
+        var short: UsageLimitWindowSnapshot?
+        var weekly: UsageLimitWindowSnapshot?
+
+        for key in ["primary", "secondary"] {
+            guard let raw = bucket?[key] as? [String: Any],
+                  let usedPercent = integer(raw["usedPercent"]) else { continue }
+            let window = UsageLimitWindowSnapshot(
+                remainingPercent: 100 - min(100, max(0, usedPercent)),
+                resetAt: date(raw["resetsAt"])
+            )
+            switch integer(raw["windowDurationMins"]) {
+            case 300: if hasFiveHourLimit { short = window }
+            case 10_080: weekly = window
+            case nil:
+                if key == "primary", hasFiveHourLimit {
+                    short = short ?? window
+                } else {
+                    weekly = weekly ?? window
+                }
+            default: break
+            }
         }
 
-        let displayCode = code.isEmpty ? "confirmed" : code
-        return .success(ResetConsumeReceipt(
-            code: displayCode,
-            windowsReset: max(1, windows),
-            message: "ChatGPT accepted the reset request (\(displayCode); \(max(1, windows)) window\(max(1, windows) == 1 ? "" : "s"))."
+        guard short != nil || weekly != nil else {
+            return .failure("Codex App Server did not report a 5-hour or weekly limit.")
+        }
+        let empty = UsageLimitWindowSnapshot(remainingPercent: 0, resetAt: nil)
+        return .success(DirectUsageSnapshot(
+            fiveHour: short ?? empty, weekly: weekly ?? empty, planType: rawPlan,
+            fiveHourReported: short != nil, weeklyReported: weekly != nil
         ))
     }
 
-    func fetchResetCredits(using auth: SavedAccountAuth) async -> ResetCreditsFetchResult {
-        guard let url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits") else {
-            return .failure("reset endpoint URL is invalid")
+    private static func parseCredits(_ raw: Any?) -> ResetCreditsFetchResult {
+        guard let object = raw as? [String: Any],
+              let count = integer(object["availableCount"]), count >= 0 else {
+            return .failure("Codex App Server did not report reset credits.")
         }
-
-        let request = authenticatedRequest(url: url, auth: auth, method: "GET", timeout: 12)
-
-        let payload: HTTPPayload
-        do {
-            payload = try await HTTPClient.send(request, retries: 1)
-        } catch {
-            return .failure(error.localizedDescription)
-        }
-        return parseResetCreditsResponse(payload)
-    }
-
-    func parseResetCreditsResponse(_ payload: HTTPPayload) -> ResetCreditsFetchResult {
-        if payload.statusCode == 401 { return .loginRequired }
-        guard payload.statusCode == 200 else {
-            return .failure("reset endpoint returned \(payload.statusCode)")
-        }
-        guard let object = try? JSONSerialization.jsonObject(with: payload.data) as? [String: Any] else {
-            return .failure("reset endpoint returned unreadable JSON")
-        }
-
-        let credits = (object["credits"] as? [[String: Any]] ?? []).map { raw in
-            ResetCredit(
-                id: raw["id"] as? String ?? "",
-                title: raw["title"] as? String ?? "Reset credit",
-                resetType: raw["reset_type"] as? String ?? "codex_rate_limits",
-                status: raw["status"] as? String ?? "unknown",
-                grantedAt: (raw["granted_at"] as? String).flatMap { DateFormatter.resetCreditISO.date(from: $0) },
-                expiresAt: (raw["expires_at"] as? String).flatMap { DateFormatter.resetCreditISO.date(from: $0) }
+        let rows = object["credits"] as? [[String: Any]] ?? []
+        var seenIDs = Set<String>()
+        let credits: [ResetCredit] = rows.compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty, seenIDs.insert(id).inserted,
+                  row["resetType"] as? String == "codexRateLimits",
+                  let status = row["status"] as? String else { return nil }
+            return ResetCredit(
+                id: id, title: row["title"] as? String ?? "Reset credit",
+                resetType: "codexRateLimits", status: status,
+                grantedAt: date(row["grantedAt"]), expiresAt: date(row["expiresAt"])
             )
         }
-
         return .success(ResetCreditsSnapshot(
-            availableCount: object["available_count"] as? Int,
-            credits: credits,
-            lastUpdatedText: "just now",
-            lastError: nil
+            availableCount: count, credits: credits, lastUpdatedText: "just now", lastError: nil
         ))
     }
-    private func authenticatedRequest(url: URL, auth: SavedAccountAuth, method: String, timeout: TimeInterval) -> URLRequest {
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.timeoutInterval = timeout
-        request.setValue("Bearer \(auth.accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue(auth.accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
-        request.setValue("codex-1", forHTTPHeaderField: "OpenAI-Beta")
-        request.setValue("Codex Desktop", forHTTPHeaderField: "originator")
-        return request
+
+    private static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number as? Int
     }
 
+    private static func date(_ value: Any?) -> Date? {
+        guard let timestamp = integer(value), (0..<253_402_300_800).contains(timestamp) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(timestamp))
+    }
+}
+
+private enum CodexAppServerError: LocalizedError {
+    case unavailable
+    case timedOut
+    case protocolFailure
+    case unsupported
+    case requestFailed
+    case loginRequired
+    case accountMismatch
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "Codex App Server is unavailable. Install or update Codex."
+        case .timedOut: return "Codex App Server timed out."
+        case .protocolFailure: return "Codex App Server did not complete the local request."
+        case .unsupported: return "This Codex version does not support the requested operation."
+        case .requestFailed: return "Codex App Server could not complete the request."
+        case .loginRequired: return "Sign-in required"
+        case .accountMismatch: return "Codex App Server could not verify the active account."
+        }
+    }
+}
+
+private final class CodexAppServerSession {
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private let ended = DispatchSemaphore(value: 0)
+    private let timeout: TimeInterval
+    private var received = Data()
+    private var nextID = 0
+
+    init(path: String, environment: [String: String], timeout: TimeInterval, directory: URL?) throws {
+        self.timeout = timeout
+        process.currentDirectoryURL = directory
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["app-server", "--listen", "stdio://"]
+        process.environment = environment
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let ended = self.ended
+        process.terminationHandler = { _ in ended.signal() }
+        let writeFD = input.fileHandleForWriting.fileDescriptor
+        guard fcntl(writeFD, F_SETNOSIGPIPE, 1) != -1,
+              fcntl(writeFD, F_SETFL, O_NONBLOCK) != -1 else {
+            throw CodexAppServerError.unavailable
+        }
+        do {
+            try process.run()
+        } catch {
+            throw CodexAppServerError.unavailable
+        }
+    }
+
+    deinit {
+        try? input.fileHandleForWriting.close()
+        if process.isRunning, ended.wait(timeout: .now() + 0.1) == .timedOut {
+            process.terminate()
+            if ended.wait(timeout: .now() + 0.2) == .timedOut, process.isRunning {
+                _ = kill(process.processIdentifier, SIGKILL)
+            }
+        }
+        try? output.fileHandleForReading.close()
+    }
+
+    func verify(email: String) throws -> String? {
+        let status = try request("account/read", params: ["refreshToken": false])
+        if status["account"] is NSNull { throw CodexAppServerError.loginRequired }
+        guard let account = status["account"] as? [String: Any],
+              account["type"] as? String == "chatgpt",
+              let reported = account["email"] as? String,
+              reported.caseInsensitiveCompare(email) == .orderedSame else {
+            throw CodexAppServerError.accountMismatch
+        }
+        return account["planType"] as? String
+    }
+
+    func request(_ method: String, params: [String: Any]? = nil) throws -> [String: Any] {
+        let deadline = DispatchTime.now() + timeout
+        let id = nextID
+        nextID += 1
+        var request: [String: Any] = ["id": id, "method": method]
+        request["params"] = params
+        try send(request, deadline: deadline)
+        while true {
+            let line = try readLine(deadline: deadline)
+            guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+                throw CodexAppServerError.protocolFailure
+            }
+            if let notification = message["method"] as? String {
+                if message["id"] != nil { throw CodexAppServerError.protocolFailure }
+                if notification == "account/updated",
+                   (message["params"] as? [String: Any])?["reason"] as? String != "workspaceRoutingReady" {
+                    throw CodexAppServerError.accountMismatch
+                }
+                continue
+            }
+            guard message["id"] as? Int == id else { throw CodexAppServerError.protocolFailure }
+            if let error = message["error"] as? [String: Any] {
+                if error["code"] as? Int == -32601 { throw CodexAppServerError.unsupported }
+                let description = (error["message"] as? String ?? "").lowercased()
+                if error["code"] as? Int == 401 || description.contains("401 unauthorized") {
+                    throw CodexAppServerError.loginRequired
+                }
+                throw CodexAppServerError.requestFailed
+            }
+            guard let result = message["result"] as? [String: Any] else { throw CodexAppServerError.protocolFailure }
+            return result
+        }
+    }
+
+    func send(_ message: [String: Any]) throws {
+        try send(message, deadline: .now() + timeout)
+    }
+
+    private func send(_ message: [String: Any], deadline: DispatchTime) throws {
+        let fd = input.fileHandleForWriting.fileDescriptor
+        var data = try JSONSerialization.data(withJSONObject: message, options: .withoutEscapingSlashes)
+        data.append(10)
+        try data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { throw CodexAppServerError.protocolFailure }
+            var written = 0
+            while written < bytes.count {
+                try waitForIO(fd: fd, event: POLLOUT, deadline: deadline)
+                let count = write(fd, base.advanced(by: written), bytes.count - written)
+                if count == -1, errno == EINTR || errno == EAGAIN { continue }
+                guard count > 0 else { throw CodexAppServerError.protocolFailure }
+                written += count
+            }
+        }
+    }
+
+    private func readLine(deadline: DispatchTime) throws -> Data {
+        let limit = 2 * 1024 * 1024
+        let fd = output.fileHandleForReading.fileDescriptor
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline.uptimeNanoseconds else { throw CodexAppServerError.timedOut }
+            if let end = received.firstIndex(of: 10) {
+                let length = received.distance(from: received.startIndex, to: end)
+                guard length < limit else { throw CodexAppServerError.protocolFailure }
+                let line = Data(received.prefix(upTo: end))
+                received.removeFirst(length + 1)
+                return line
+            }
+            guard received.count < limit else { throw CodexAppServerError.protocolFailure }
+
+            try waitForIO(fd: fd, event: POLLIN, deadline: deadline)
+            var chunk = [UInt8](repeating: 0, count: 8192)
+            let count = read(fd, &chunk, chunk.count)
+            if count == -1, errno == EINTR { continue }
+            guard count > 0 else { throw CodexAppServerError.protocolFailure }
+            received.append(contentsOf: chunk.prefix(count))
+        }
+    }
+
+    private func waitForIO(fd: Int32, event: Int32, deadline: DispatchTime) throws {
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline.uptimeNanoseconds else { throw CodexAppServerError.timedOut }
+            let remaining = (deadline.uptimeNanoseconds - now) / 1_000_000
+            var descriptor = pollfd(fd: fd, events: Int16(event), revents: 0)
+            let ready = poll(&descriptor, 1, Int32(clamping: max(1, remaining)))
+            if ready == -1, errno == EINTR { continue }
+            if ready == 0 { throw CodexAppServerError.timedOut }
+            guard ready > 0, descriptor.revents & Int16(event) != 0 else {
+                throw CodexAppServerError.protocolFailure
+            }
+            return
+        }
+    }
 }

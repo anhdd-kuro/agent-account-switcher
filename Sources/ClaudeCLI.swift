@@ -1,31 +1,220 @@
 import Foundation
 
 enum ClaudeCLI {
-    static func executable() -> String? {
-        let candidates = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude").path,
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/local/claude").path,
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude"
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    private struct AuthStatus: Decodable {
+        let loggedIn: Bool
+        let authMethod: String?
+        let email: String?
+        let orgId: String?
+        let orgName: String?
+        let subscriptionType: String?
     }
 
-    static func openLoginTerminal(email: String?) throws {
-        guard ClaudeAccountStore.synchronize().preserved else {
-            throw ClaudeError.message("The current Claude login could not be saved first. Try again shortly.")
+    static func executable() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let candidates = [
+            home.appendingPathComponent(".local/bin/claude").path,
+            home.appendingPathComponent(".claude/local/claude").path,
+            home.appendingPathComponent(".volta/bin/claude").path,
+            home.appendingPathComponent(".bun/bin/claude").path,
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude"
+        ] + path.split(separator: ":").filter { $0.hasPrefix("/") }.map { "\($0)/claude" }
+        let files = FileManager.default
+        if let executable = candidates.first(where: files.isExecutableFile(atPath:)) { return executable }
+        let versions = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        let directories = (try? files.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)) ?? []
+        return directories.sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }
+            .lazy.map { $0.appendingPathComponent("bin/claude").path }.first(where: files.isExecutableFile(atPath:))
+    }
+
+    static func authStatus(configurationDirectory: URL? = nil) -> Result<ClaudeAccountSummary?, ClaudeError> {
+        guard let executable = executable() else {
+            return .failure(.message("Claude Code CLI not found"))
         }
-        guard let claude = executable() else {
-            throw ClaudeError.message("Claude Code CLI was not found. Install it from claude.com/claude-code.")
+        return authStatus(using: executable, configurationDirectory: configurationDirectory)
+    }
+
+    static func usageExportCommand(for account: ClaudeUsageImport.Account, directory: String, importer: String) throws -> String {
+        guard let cli = executable() else { throw ClaudeError.message("Claude Code CLI could not be found.") }
+        let path = (directory as NSString).expandingTildeInPath
+        guard path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ClaudeError.message("Enter the full path to the Claude config folder.")
         }
-        func quoted(_ value: String) -> String { "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'" }
-        var command = "\(quoted(claude)) auth login"
-        if let email, email.contains("@") { command += " --email \(quoted(email))" }
-        let script = "#!/bin/zsh\nclear\necho 'Sign in to Claude. The switcher saves this login automatically.'\n\(command)\nexit\n"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("claude-login-\(UUID().uuidString).command")
-        try script.write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-        let result = ProcessRunner.run("/usr/bin/open", ["-a", "Terminal", url.path], environment: [:], timeout: 10)
-        guard result.status == 0 else { throw ClaudeError.message("Could not open Terminal: \(result.output)") }
+        let defaultDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path
+        let quote = CodexCommands.shellEscaped
+        let config = (path as NSString).standardizingPath == defaultDirectory ? "-u CLAUDE_CONFIG_DIR" : "CLAUDE_CONFIG_DIR=\(quote(path))"
+        let native = "/usr/bin/env \(config) \(quote(cli))"
+        let helper = quote(importer)
+        let slot = account.rawValue
+        let verify = "\(native) auth status | \(helper) --check-claude-usage-account \(slot)"
+        let report = "\(native) -p --no-session-persistence --output-format stream-json --verbose --tools '' --strict-mcp-config --setting-sources user -- /usage | \(helper) --import-claude-usage \(slot)"
+        return "\(verify) && \(report)"
+    }
+
+    static func authStatus(using executable: String, configurationDirectory: URL? = nil) -> Result<ClaudeAccountSummary?, ClaudeError> {
+        let result = ProcessRunner.run(executable, ["auth", "status"], environment: cliEnvironment(executable: executable, configurationDirectory: configurationDirectory), timeout: 10)
+        let parsed = parseAuthStatus(result)
+        // Claude Code may report a generic OAuth fallback for an unsigned-in config directory.
+        if configurationDirectory != nil, case .success(let account?) = parsed,
+           account.id == "claude-code:oauth_token", account.plan.isEmpty {
+            return .success(nil)
+        }
+        return parsed
+    }
+
+    static func canReadQuota(using executable: String) -> Bool {
+        let result = ProcessRunner.run(executable, ["--version"], environment: cliEnvironment(executable: executable), timeout: 5)
+        guard result.status == 0, let version = result.output.split(whereSeparator: \.isWhitespace).first else { return false }
+        let components = version.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        guard components.count == 3 else { return false }
+        return !components.lexicographicallyPrecedes([2, 1, 332])
+    }
+
+    static func readQuota(using executable: String, account: ClaudeUsageImport.Account, directory: URL,
+                          expectedIdentity: String?) -> Result<ClaudeUsageReading, ClaudeError> {
+        let environment = cliEnvironment(executable: executable, configurationDirectory: directory)
+        func identity() -> String? {
+            let result = ProcessRunner.run(executable, ["auth", "status"], environment: environment,
+                                           includeStandardError: false, timeout: 10)
+            guard result.status == 0, ClaudeUsageImport.account(fromAuthStatus: Data(result.output.utf8)) == account,
+                  case .success(let profile?) = parseAuthStatus(result), !profile.email.isEmpty else { return nil }
+            return profile.id
+        }
+        guard let before = identity(), expectedIdentity == nil || expectedIdentity == before else {
+            return .failure(.message("Sign in to the saved profile to refresh its quota."))
+        }
+        let result = ProcessRunner.run(executable, [
+            "-p", "--safe-mode", "--no-session-persistence", "--output-format", "stream-json",
+            "--verbose", "--tools", "", "--strict-mcp-config", "--", "/usage"
+        ], environment: environment, workingDirectory: FileManager.default.temporaryDirectory,
+           includeStandardError: false, timeout: 20)
+        guard result.status == 0,
+              let reading = ClaudeUsageImport.reading(from: Data(result.output.utf8), now: Date()) else {
+            return .failure(.message("Claude Code did not return plan limits."))
+        }
+        guard identity() == before else {
+            return .failure(.message("The Claude Code sign-in changed during refresh."))
+        }
+        return .success(reading)
+    }
+
+    static func parseAuthStatus(_ result: CommandResult) -> Result<ClaudeAccountSummary?, ClaudeError> {
+        guard result.status == 0 || result.status == 1,
+              let status = try? JSONDecoder().decode(AuthStatus.self, from: Data(result.output.utf8)),
+              status.loggedIn == (result.status == 0) else {
+            return .failure(.message("Could not read Claude Code sign-in status"))
+        }
+        guard status.loggedIn else { return .success(nil) }
+
+        let email = nonempty(status.email) ?? ""
+        let organization = nonempty(status.orgId) ?? ""
+        let method: String
+        switch status.authMethod {
+        case "claude.ai", "oauth_token", "api_key", "api_key_helper", "third_party": method = status.authMethod ?? "unknown"
+        default: method = "unknown"
+        }
+        let id = if email.isEmpty {
+            "claude-code:\(method)"
+        } else {
+            organization.isEmpty ? email : "\(email):\(organization)"
+        }
+        let organizationName = nonempty(status.orgName)
+        let title = if let organizationName, !organizationName.hasSuffix("'s Organization") {
+            organizationName
+        } else {
+            email.isEmpty ? "Claude Code" : "Personal"
+        }
+
+        let plan: String
+        switch status.subscriptionType?.lowercased() {
+        case "free": plan = "Claude Free"
+        case "pro": plan = "Claude Pro"
+        case "max": plan = "Claude Max"
+        case "ultra": plan = "Claude Ultra"
+        case "team": plan = "Claude Team"
+        case "enterprise": plan = "Claude Enterprise"
+        default:
+            switch method {
+            case "api_key", "api_key_helper": plan = "API key"
+            case "third_party": plan = "Third-party provider"
+            default: plan = ""
+            }
+        }
+
+        return .success(ClaudeAccountSummary(
+            id: id, title: title, email: email, plan: plan
+        ))
+    }
+
+    static func openLoginTerminal(email: String?, configurationDirectory: URL? = nil) throws {
+        var arguments = ["auth", "login"]
+        if let email, email.contains("@") { arguments += ["--email", email] }
+        try openTerminal(arguments: arguments, title: "Sign in to Claude", configurationDirectory: configurationDirectory)
+    }
+
+    static func openProfileTerminal(_ account: ClaudeUsageImport.Account, configurationDirectory: URL) throws {
+        try openTerminal(arguments: [], title: "Claude \(account.rawValue.capitalized)", configurationDirectory: configurationDirectory)
+    }
+
+    private static func openTerminal(arguments: [String], title: String, configurationDirectory: URL?) throws {
+        guard let executable = executable() else {
+            throw ClaudeError.message("Claude Code CLI not found. Install it from claude.com/claude-code.")
+        }
+        let environment = cliEnvironment(executable: executable, configurationDirectory: configurationDirectory)
+        let script = terminalScript(executable: executable, arguments: arguments, environment: environment)
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory.appendingPathComponent("claude-terminal-\(UUID().uuidString)", isDirectory: true)
+        let url = directory.appendingPathComponent("\(title).command")
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            let result = ProcessRunner.run("/usr/bin/open", ["-a", "Terminal", url.path], environment: environment, timeout: 10)
+            guard result.status == 0 else { throw ClaudeError.message("Could not open Claude Code in Terminal.") }
+        } catch {
+            try? fileManager.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    static func terminalScript(executable: String, arguments: [String], environment: [String: String]) -> String {
+        let quote = CodexCommands.shellEscaped
+        let config = environment["CLAUDE_CONFIG_DIR"].map { "export CLAUDE_CONFIG_DIR=\(quote($0))" } ?? "unset CLAUDE_CONFIG_DIR"
+        let command = ([executable] + arguments).map(quote).joined(separator: " ")
+        return """
+        #!/bin/zsh -f
+        trap '/bin/rm -f -- "$0"; /bin/rmdir -- "${0:h}"' EXIT
+        export PATH=\(quote(environment["PATH"] ?? "/usr/bin:/bin"))
+        \(config)
+        # Use the verified profile login even if the Terminal shell exports a provider override.
+        unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_PROFILE
+        unset ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID
+        unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_SCOPES
+        unset CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+        \(command)
+
+        """ + SignInTerminal.closeOnSuccess
+    }
+
+    static func cliEnvironment(executable: String, configurationDirectory: URL? = nil) -> [String: String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let bin = URL(fileURLWithPath: executable).deletingLastPathComponent().path
+        let path = "\(bin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        var environment = ["HOME": home, "PATH": path, "USER": NSUserName()]
+        let native = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path
+        if let configurationDirectory {
+            let path = configurationDirectory.standardizedFileURL.path
+            if path != native { environment["CLAUDE_CONFIG_DIR"] = path }
+        } else if let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], !config.isEmpty {
+            environment["CLAUDE_CONFIG_DIR"] = config
+        }
+        return environment
+    }
+
+    private static func nonempty(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
     }
 }

@@ -10,7 +10,7 @@ extension AccountSwitcherPanelView {
         y = summary.frame.maxY + 14
 
         if !state.accounts.isEmpty {
-            body.place(makeLabel(claudeResetAccounts.isEmpty ? "By account" : "Codex", size: 11, weight: .semibold, color: theme.secondaryText), x: inset + 4, y: y, width: 200)
+            body.place(makeLabel("Codex", size: 11, weight: .semibold, color: theme.secondaryText), x: inset + 4, y: y, width: 200)
             y += 20
             for account in orderedAccounts() {
                 let group = resetAccountGroup(account, theme: theme, y: y)
@@ -18,98 +18,16 @@ extension AccountSwitcherPanelView {
                 y = group.frame.maxY + 10
             }
         }
-        if !claudeResetAccounts.isEmpty {
-            body.place(makeLabel("Claude", size: 11, weight: .semibold, color: theme.secondaryText), x: inset + 4, y: y, width: 200)
-            y += 20
-            for account in claudeResetAccounts {
-                let group = claudeResetGroup(account, theme: theme, y: y)
-                body.addSubview(group)
-                y = group.frame.maxY + 10
-            }
-        }
-        return y + 2
-    }
-    private var claudeResetAccounts: [ClaudeAccountSummary] {
-        state.claude.accounts.filter { !$0.needsLogin }.sorted { $0.isActive && !$1.isActive }
-    }
-
-    private func claudeResetGroup(_ account: ClaudeAccountSummary, theme: PanelTheme, y: CGFloat) -> NSView {
-        let grants = account.resets?.grants ?? []
-        let rowHeight: CGFloat = 40
-        let group = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: rowHeight * CGFloat(1 + max(1, grants.count))), fill: theme.tileFill, border: theme.tileBorder)
-
-        let countText: String
-        if let resets = account.resets {
-            countText = account.isActive ? "Active · \(resets.availableCount)" : "\(resets.availableCount)"
-        } else {
-            countText = account.usageError != nil ? "Unavailable" : "Checking…"
-        }
-        let tag = CapsuleTagView(text: countText, theme: theme, foreground: theme.secondaryText, background: theme.controlFill)
-        group.place(tag, x: contentWidth - 12 - tag.frame.width, y: 11)
-        if account.isActive {
-            group.addSubview(DotView(frame: NSRect(x: 14, y: 17, width: 7, height: 7), color: theme.color(.green)))
-        }
-        let name = makeLabel("\(account.title) · \(account.email)", size: 12.5, weight: .semibold, color: theme.primaryText)
-        name.lineBreakMode = .byTruncatingTail
-        group.place(name, x: 28, y: 12, width: contentWidth - 28 - tag.frame.width - 22)
-
-        var rowY = rowHeight
-        group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
-        guard account.resets != nil, !grants.isEmpty else {
-            let text: String
-            if account.resets == nil {
-                text = account.usageError.map { "Couldn’t check · \($0)" } ?? "Checking resets…"
-            } else {
-                text = "No resets available"
-            }
-            let label = makeLabel(text, size: 11.5, color: account.resets == nil && account.usageError != nil ? theme.text(.orange) : theme.secondaryText)
-            label.toolTip = account.resets?.ineligibleReason.map { "Not offered: \($0)" } ?? account.usageError
-            group.place(label, x: 12, y: rowY + 12, width: contentWidth - 24)
-            return group
-        }
-        for (index, grant) in grants.enumerated() {
-            if index > 0 {
-                group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
-            }
-            let days = daysLeft(until: grant.endsAt)
-            let tone = days.map { urgencyTone(days: $0) } ?? .blue
-            let dueText = days.map { daysLeftText($0) } ?? (grant.program == ClaudeResetGrant.fiveHourProgram ? "1/week" : "no expiry")
-            let due = CapsuleTagView(text: dueText, theme: theme, foreground: theme.text(tone), background: theme.tint(tone), height: 20, fontSize: 11, fixedWidth: 64)
-            group.place(due, x: 12, y: rowY + 10)
-
-            let use = GlassButton(title: "Use", style: .use, theme: theme, height: 24, fontSize: 11.5, accessibilityLabel: "Use Claude \(grant.title) for \(account.title)") { [weak self] in
-                self?.actions.claude.useReset(account.id, grant.id)
-            }
-            use.isEnabled = grant.usableNow && !state.claude.isClaimingReset && !state.claude.isSwitching
-            use.toolTip = grant.unavailableText ?? "Use this reset after confirmation"
-            let useX = contentWidth - 12 - use.frame.width
-            group.place(use, x: useX, y: rowY + 8)
-
-            var text = grant.title
-            if !grant.clearedText.isEmpty, !grant.title.lowercased().hasPrefix(grant.clearedText) {
-                text += " · \(grant.clearedText)"
-            }
-            if grant.resetsLeft > 1 { text += " · ×\(grant.resetsLeft)" }
-            if let unavailable = grant.unavailableText { text += " · \(unavailable)" }
-            let label = makeLabel(text, size: 12, color: grant.usableNow ? theme.primaryText : theme.secondaryText)
-            label.lineBreakMode = .byTruncatingTail
-            label.toolTip = [grant.label, grant.endsAt.map { "Use by \(DateFormatter.resetCreditDisplay.string(from: $0))" }]
-                .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n")
-            group.place(label, x: 86, y: rowY + 12, width: useX - 96)
-            rowY += rowHeight
-        }
-        return group
+        let claude = providerUsageRow(title: "Claude", buttonLabel: "Usage & Resets", action: .openClaudeUsage, theme: theme, y: y)
+        body.addSubview(claude)
+        return claude.frame.maxY + 8
     }
 
     private func resetSummaryTile(theme: PanelTheme, y: CGFloat) -> NSView {
         let summary = resetCreditsSummaryState()
-        let codexExpiries = state.accounts.flatMap { account in
-            (state.resetCreditsByEmail[account.email].map { sortedAvailableResetCredits($0) } ?? []).map(\.expiresAt)
-        }
-        let claudeExpiries = claudeResetAccounts.flatMap { account in
-            (account.resets?.grants ?? []).flatMap { Array(repeating: $0.endsAt, count: $0.resetsLeft) }
-        }
-        let expiries = codexExpiries + claudeExpiries
+        let expiries = state.activeAccount
+            .flatMap { state.resetCreditsByEmail[$0.email] }
+            .map { sortedAvailableResetCredits($0).map(\.expiresAt) } ?? []
         let days = expiries.compactMap { daysLeft(until: $0) }
         let urgent = days.filter { $0 <= 7 }.count
         let soon = days.filter { $0 > 7 && $0 <= 20 }.count
@@ -120,14 +38,11 @@ extension AccountSwitcherPanelView {
         let tile = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: height), fill: theme.tileFill, border: theme.tileBorder)
         tile.place(makeLabel("Available resets", size: 11, color: theme.secondaryText), x: 14, y: 13, width: 160)
 
-        let countText = summary.knownAccounts == 0 && !summary.hasError ? "…" : "\(summary.knownTotal)"
+        let countText = summary.knownAccounts == 0 ? "—" : "\(summary.knownTotal)"
         let count = makeLabel(countText, size: 34, weight: .semibold, color: theme.primaryText, monospacedDigits: true, kern: -1)
         tile.place(count, x: 13, y: 28)
-        let accountsWithCredits = state.accounts.filter { (state.resetCreditsByEmail[$0.email]?.displayCount ?? 0) > 0 }.count
-            + claudeResetAccounts.filter { ($0.resets?.availableCount ?? 0) > 0 }.count
-        let across = summary.knownTotal == 0
-            ? (summary.hasError ? "some accounts could not be checked" : "none right now")
-            : (accountsWithCredits == 1 ? "on 1 account" : "across \(accountsWithCredits) accounts")
+        let across = state.activeAccount == nil ? "No active Codex account"
+            : (summary.hasError ? "Unavailable" : "Active Codex account")
         let acrossLabel = makeLabel(across, size: 12, color: theme.secondaryText)
         tile.place(acrossLabel, x: count.frame.maxX + 8, y: count.frame.maxY - acrossLabel.frame.height - 5, width: 170)
 
@@ -159,12 +74,24 @@ extension AccountSwitcherPanelView {
     }
 
     private func resetAccountGroup(_ account: CodexAccount, theme: PanelTheme, y: CGFloat) -> NSView {
-        let snapshot = state.resetCreditsByEmail[account.email]
-        let needsLogin = snapshot?.needsLogin == true || account.needsLogin
+        let snapshot = account.isActive ? state.resetCreditsByEmail[account.email] : nil
+        let cachedBalance = account.isActive ? nil : state.cachedResetBalancesByEmail[account.email]
+        let needsLogin = account.isActive && (snapshot?.needsLogin == true || account.needsLogin)
         let credits = snapshot.map { sortedAvailableResetCredits($0) } ?? []
         let rowHeight: CGFloat = 40
-        let bodyRows = needsLogin ? 1 : max(1, credits.count)
-        let group = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: rowHeight * CGFloat(1 + bodyRows)), fill: theme.tileFill, border: theme.tileBorder)
+        let cachedExpiries = cachedBalance?.expiries ?? []
+        let bodyRows = needsLogin ? 1 : (account.isActive ? max(1, credits.count) : 1 + cachedExpiries.count)
+        let canSwitch = !account.isActive && !account.needsLogin && !state.isSwitching && !state.isRedeemingReset
+        let isArmed = canSwitch && state.confirmBeforeSwitching && state.armedSwitchEmail == account.email
+        let switchAccount: () -> Void = { [weak self] in self?.actions.switchAccount(account.email) }
+        let switchesOnPress = canSwitch && !isArmed
+        let group = TileView(
+            frame: NSRect(x: inset, y: y, width: contentWidth, height: rowHeight * CGFloat(1 + bodyRows)),
+            fill: theme.tileFill, border: theme.tileBorder,
+            hoverFill: switchesOnPress ? theme.tileHoverFill : nil,
+            accessibilityLabel: switchesOnPress ? "Switch to \(account.email)" : nil,
+            action: switchesOnPress ? switchAccount : nil
+        )
 
         let tone: PanelTheme.Tone = account.isActive ? PanelTheme.usageTone(for: account.fiveHourRemaining) : .neutral
         group.addSubview(MonogramView(frame: NSRect(x: 12, y: 8, width: 24, height: 24), text: state.label(for: account), fill: account.isActive ? theme.tint(tone) : theme.controlFill, textColor: theme.text(tone)))
@@ -189,26 +116,54 @@ extension AccountSwitcherPanelView {
         }
 
         let countText: String
-        if let count = snapshot?.displayCount {
-            countText = account.isActive ? "Active · \(count)" : "\(count)"
+        if !account.isActive {
+            countText = cachedBalance.map { String($0.count) } ?? "—"
+        } else if let count = snapshot?.displayCount {
+            countText = String(count)
         } else {
             countText = snapshot?.lastError != nil ? "Unavailable" : "Checking…"
         }
         let tag = CapsuleTagView(text: countText, theme: theme, foreground: theme.secondaryText, background: theme.controlFill)
+        if !account.isActive {
+            tag.setAccessibilityLabel(cachedBalance.map { "Last verified reset credit count: \($0.count)" } ?? "Reset credit count unknown")
+        }
         group.place(tag, x: contentWidth - 12 - tag.frame.width, y: 11)
         group.place(name, x: 44, y: 12, width: contentWidth - 44 - tag.frame.width - 22)
+        if !account.isActive {
+            let detail = cachedBalance.map { "Last verified \(DateFormatter.resetCreditDisplay.string(from: $0.observedAt))" }
+                ?? (account.needsLogin ? "Sign-in required" : "Switch to check resets")
+            var rightEdge = contentWidth - 12
+            if isArmed {
+                for button in switchConfirmationButtons(theme: theme, confirm: switchAccount).reversed() {
+                    rightEdge -= button.frame.width
+                    group.place(button, x: rightEdge, y: rowY + 8)
+                    rightEdge -= 6
+                }
+            }
+            if switchesOnPress {
+                group.setAccessibilityValue(cachedBalance.map { "\($0.count) reset credits. \(detail)" } ?? detail)
+            }
+            group.place(makeLabel(detail, size: 11.5, color: theme.secondaryText), x: 12, y: rowY + 12, width: rightEdge - 12)
+            for expiry in cachedExpiries {
+                rowY += rowHeight
+                group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
+                placeExpiry(expiry, in: group, y: rowY, width: contentWidth - 24, theme: theme)
+            }
+            return group
+        }
         if let error = snapshot?.lastError {
             let label = makeLabel("Couldn’t check · \(error)", size: 11.5, color: theme.text(.orange))
             label.toolTip = error
             group.place(label, x: 12, y: rowY + 12, width: contentWidth - 24)
             return group
         }
-        guard snapshot != nil else {
+        guard let snapshot else {
             group.place(makeLabel("Checking reset credits…", size: 11.5, color: theme.secondaryText), x: 12, y: rowY + 12, width: contentWidth - 24)
             return group
         }
         guard !credits.isEmpty else {
-            group.place(makeLabel("No resets available", size: 11.5, color: theme.secondaryText), x: 12, y: rowY + 12, width: contentWidth - 24)
+            let text = (snapshot.displayCount ?? 0) > 0 ? "Credit details unavailable" : "No resets available"
+            group.place(makeLabel(text, size: 11.5, color: theme.secondaryText), x: 12, y: rowY + 12, width: contentWidth - 24)
             return group
         }
 
@@ -216,37 +171,39 @@ extension AccountSwitcherPanelView {
             if index > 0 {
                 group.addSubview(HairlineView(frame: NSRect(x: 12, y: rowY, width: contentWidth - 24, height: 0.5), color: theme.hairline))
             }
-            let days = resetCreditDaysLeft(credit)
-            let tone = days.map { urgencyTone(days: $0) } ?? .blue
-            let due = CapsuleTagView(text: days.map { daysLeftText($0) } ?? "unknown", theme: theme, foreground: theme.text(tone), background: theme.tint(tone), height: 20, fontSize: 11, fixedWidth: 64)
-            group.place(due, x: 12, y: rowY + 10)
-
             let use = GlassButton(title: "Use", style: .use, theme: theme, height: 24, fontSize: 11.5, accessibilityLabel: "Use reset expiring \(resetCreditExpiryText(credit))") { [weak self] in
                 self?.actions.redeemResetCredit(account.email, credit.id)
             }
             use.toolTip = "Redeem this reset credit after confirmation"
-            use.isEnabled = !state.isSwitching
+            use.isEnabled = account.isActive && !state.isSwitching && !state.isRedeemingReset
             let useX = contentWidth - 12 - use.frame.width
             group.place(use, x: useX, y: rowY + 8)
 
-            let date = makeLabel(resetCreditExpiryText(credit), size: 12, color: theme.primaryText, monospacedDigits: true)
+            let date = placeExpiry(credit.expiresAt, in: group, y: rowY, width: useX - 96, theme: theme)
             date.toolTip = "Granted \(credit.grantedAt.map { DateFormatter.resetCreditDisplay.string(from: $0) } ?? "unknown")"
-            group.place(date, x: 86, y: rowY + 12, width: useX - 96)
             rowY += rowHeight
         }
         return group
     }
 
+    /// Draws the days-left capsule and expiry date of one credit row; returns the date label.
+    @discardableResult
+    private func placeExpiry(_ expiresAt: Date?, in group: NSView, y rowY: CGFloat, width: CGFloat, theme: PanelTheme) -> NSTextField {
+        let days = daysLeft(until: expiresAt)
+        let tone = days.map { urgencyTone(days: $0) } ?? .blue
+        let due = CapsuleTagView(text: days.map { daysLeftText($0) } ?? "unknown", theme: theme, foreground: theme.text(tone), background: theme.tint(tone), height: 20, fontSize: 11, fixedWidth: 64)
+        group.place(due, x: 12, y: rowY + 10)
+        let text = expiresAt.map { DateFormatter.resetCreditDisplay.string(from: $0) } ?? "Unknown expiry"
+        let date = makeLabel(text, size: 12, color: theme.primaryText, monospacedDigits: true)
+        group.place(date, x: 86, y: rowY + 12, width: width)
+        return date
+    }
+
     func resetCreditsSubtitle() -> String {
+        guard state.activeAccount != nil else { return "No active Codex account" }
         let summary = resetCreditsSummaryState()
-        if summary.knownAccounts == 0 {
-            return summary.hasError ? "Some accounts could not be checked" : "Checking saved accounts…"
-        }
-        if summary.hasError {
-            return "Some accounts could not be checked"
-        }
-        let count = state.accounts.count + claudeResetAccounts.count
-        return "Reset credits for \(count == 1 ? "1 account" : "\(count) accounts")"
+        if summary.hasError { return "Codex reset credits unavailable" }
+        return summary.knownAccounts == 0 ? "Checking Codex reset credits…" : "Reset credits for the active Codex account"
     }
 
     private func urgencyTone(days: Int) -> PanelTheme.Tone {
@@ -262,10 +219,6 @@ extension AccountSwitcherPanelView {
 
     private func resetCreditExpiryText(_ credit: ResetCredit) -> String {
         credit.expiresAt.map { DateFormatter.resetCreditDisplay.string(from: $0) } ?? "Unknown expiry"
-    }
-
-    private func resetCreditDaysLeft(_ credit: ResetCredit) -> Int? {
-        daysLeft(until: credit.expiresAt)
     }
 
     private func daysLeft(until date: Date?) -> Int? {
@@ -285,10 +238,9 @@ extension AccountSwitcherPanelView {
     }
 
     func resetCreditsSummaryState() -> (knownTotal: Int, knownAccounts: Int, hasError: Bool) {
-        let snapshots = state.accounts.compactMap { state.resetCreditsByEmail[$0.email] }
-        let knownCounts = snapshots.compactMap { $0.displayCount } + claudeResetAccounts.compactMap { $0.resets?.availableCount }
-        let claudeError = claudeResetAccounts.contains { $0.resets == nil && $0.usageError != nil }
-        return (knownCounts.reduce(0, +), knownCounts.count, claudeError || snapshots.contains { $0.lastError != nil })
+        let snapshot = state.activeAccount.flatMap { state.resetCreditsByEmail[$0.email] }
+        let count = snapshot?.displayCount
+        return (count ?? 0, count == nil ? 0 : 1, snapshot?.lastError != nil)
     }
 
 }

@@ -90,6 +90,8 @@ enum SettingsPanelAction: String {
     case usageView
     case analyticsView
     case addClaudeAccount
+    case openClaudePersonalInTerminal
+    case openClaudeTeamInTerminal
     case settingsView
     case routeBView
     case resetCreditsView
@@ -105,25 +107,27 @@ enum SettingsPanelAction: String {
     case claudeUsageFiveHour
     case claudeUsageBoth
     case claudeUsageOff
-    case openCursorUsage
-    case importCursorUsage
+    case connectClaudeUsage
+    case disconnectClaudeUsage
+    case claudeQuotaSettings
+    case claudeTerminalProfile
     case styleDetailed
     case styleCompact
     case toggleLaunchAtLogin
     case toggleUsageReminder
     case editUsageReminder
-    case toggleAutoSwitch
-    case editAutoSwitch
-    case editAutoResume
     case toggleConfirmSwitch
+    case cancelSwitchConfirmation
     case toggleToastOnReset
     case toggleReopenOnSameDesktop
     case testCelebration
     case toggleConfettiOnReset
-    case toggleProtectCodex
     case editRefresh
     case forceRefresh
-    case checkUpdates
+    case openReleases
+    case openClaudeUsage
+    case openCursorUsage
+    case importCursorUsage
     case cleanBackups
     case diagnostics
     case quit

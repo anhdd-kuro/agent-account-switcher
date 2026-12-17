@@ -1,5 +1,7 @@
 # Untangle decision log
 
+This document describes an earlier version. See the [current provider rules](../AGENTS.md#providers) for usage, resets, and sign-in.
+
 [Before/after architecture](diagrams/refactor-before-after.html).
 
 Scope: whole tracked codebase; comments and tests cleanup included. Baseline: clean `c73fe41`, infrastructure 106 assertions and reset self-test passed. No account credentials, live configuration, or installed app changes are needed.

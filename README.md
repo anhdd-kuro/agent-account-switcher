@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/readme-hero.png" alt="Agent Account Switcher Accounts panel and menu bar preview" width="100%">
+  <img src="assets/readme-hero.png" alt="Agent Account Switcher: the Accounts panel with Codex, Claude and Cursor limits, next to the menu bar item" width="100%">
 </p>
 
 <h1 align="center">Agent Account Switcher</h1>
 
 <p align="center">
-  Codex and Claude Code limits in the Mac menu bar.<br>
-  See what’s left on every account and switch Codex or Claude accounts in one click.
+  Codex and Claude Code quota in the Mac menu bar, with quick access to Cursor usage.<br>
+  Switch between saved Codex accounts from the Accounts tab.
 </p>
 
 <p align="center">
@@ -30,17 +30,16 @@
 
 If you use Codex with more than one ChatGPT account, you know the routine: a limit runs out mid-task, you sign out, sign in to another account, and hope it has room. Codex Account Switcher takes care of that from the menu bar.
 
-- **See every limit at once.** The 5-hour and weekly limits for each saved account, updated live.
-- **Switch in one click.** It saves your session, changes account, checks the change worked, then reopens ChatGPT. If anything goes wrong, it puts the previous account back.
-- **Know which account to use next.** The account with the most room left is marked “Best next”.
-- **Use reset credits before they expire.** Every credit across your accounts, soonest first, with a confirmation before any is spent.
-- **Let it run itself.** Optional auto-switch when a limit gets low, auto-resume to carry on the task, and usage reminders.
+- **See your active Codex limits.** The menu bar and Accounts tab show the 5-hour and weekly limits reported by the official Codex CLI.
+- **Switch between saved Codex accounts.** The app verifies the change, restores the previous account if verification fails, and relaunches ChatGPT.
+- **View Codex reset credits by account.** The Resets tab shows the last verified count and expiry dates for inactive accounts. Spending a credit requires switching to that account and confirming.
+- **See Claude Code quota and open Cursor usage.** Connect your Claude Code status line and use the Cursor dashboard for plan usage.
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="assets/screenshot-accounts.png" alt="Accounts preview with Codex, Claude and Cursor sections"></td>
+    <td width="33%" valign="top"><img src="assets/screenshot-accounts.png" alt="Accounts tab preview"></td>
     <td width="33%" valign="top"><img src="assets/screenshot-analytics.png" alt="Analytics tab with monthly token totals by source, top models, an activity heatmap and a usage trend"></td>
-    <td width="33%" valign="top"><img src="assets/screenshot-settings.png" alt="Settings tab with per-provider menu bar options, a menu bar preview and automation switches"></td>
+    <td width="33%" valign="top"><img src="assets/screenshot-settings.png" alt="Settings tab preview"></td>
   </tr>
   <tr>
     <td align="center"><sub>Accounts</sub></td>
@@ -60,19 +59,23 @@ A ground-up redesign for macOS 27, and a much lighter app underneath.
 
 Read the [full release notes](docs/release-notes/v3.0.md).
 
-## Claude accounts (fork addition: AI Account Switcher)
+Click **Refresh** in **Accounts** to check quota for all saved Codex accounts without switching. Automatic refresh and reset credits use only the active account. Manual refresh uses a local, offline `codex-auth export` in a private temporary folder. Each saved ChatGPT login runs in a separate Codex App Server session without its refresh token. The app checks the email before reading limits and removes the temporary files afterward. If verification or refresh fails, previous readings remain visible until expiry. Sign in again if the saved login has expired. [Codex App Server rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 
-The **Accounts** tab lists Codex and Claude Code subscription logins in separate sections; Settings, the usage reminder and auto-switch cover both.
+## Claude and Cursor
 
-- Each saved login shows its 5-hour and 7-day limits as bars; the menu bar shows `[OpenAI] % | [Claude] %` with each logo.
-- **Switch** swaps the `Claude Code-credentials` Keychain item and `oauthAccount` in `~/.claude.json`, keeping other keys such as MCP OAuth tokens. New Claude Code sessions use the new account.
-- The token owner is checked with Anthropic before a login is saved, so a stale `~/.claude.json` cannot mix accounts.
-- **Add Claude Account** opens Terminal with `claude auth login`; the new login is saved automatically. Inactive logins refresh their own tokens.
-- Profiles from the earlier Python `claude-switcher` are imported on first launch.
+In **Settings → Claude accounts → Local usage**, choose **Connect…** to read the quota that [Claude Code sends to its status line](https://code.claude.com/docs/en/statusline). The app preserves your existing status line. It shows the 5-hour and weekly windows reported after a Claude Code reply. Choose **Disconnect…** to restore the original command. Sessions with a different `CLAUDE_CONFIG_DIR` use separate settings. Use [Claude Usage and Resets](https://claude.ai/settings/usage) for reset actions.
 
-## Cursor usage
+Click the Personal or Team account row to switch profiles. Terminal opens for sign-in if the profile needs it. To start Claude Code with a specific profile, choose **Open Claude Personal in Terminal** or **Open Claude Team in Terminal** from the More menu. To make new `claude` commands in zsh follow the selected profile, go to **Settings → Claude accounts → Terminal profile → Link**. Reopen existing shells once. An explicit `CLAUDE_CONFIG_DIR` takes precedence in linked shells. The link sets `CLAUDE_CONFIG_DIR` before each command, so it also works when a terminal such as cmux wraps `claude`. [Claude Code multiple accounts](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts)
 
-In the **Accounts** or **Settings** tab, **Usage Dashboard** opens [Cursor Usage](https://cursor.com/dashboard/usage) in your browser. To add token counts to Analytics, export a CSV from the dashboard and select **Import Usage CSV…** in Settings. The app reads the selected file locally.
+Claude Code reads its profile only when it starts, so a running session keeps its account. Apps that start Claude Code themselves, such as [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-claude.md) or an IDE, do not read the selection. Give them one provider entry per profile folder, for example a T3 Claude instance with `CLAUDE_CONFIG_DIR` set to `~/.claude-personal`.
+
+The app refreshes quota for both saved Claude Code profiles every five minutes using `/usage`. Click **Refresh** in **Accounts** to update them immediately. Both require Claude Code 2.1.332 or later. Percentages show remaining quota.
+
+To import quota for two Claude accounts, open **Settings → Claude accounts → Usage & Resets → Import quota…**. The active account defaults to the configuration it is already signed into. For the other account, use its own config folder as shown in the popover. If that folder has no login yet, run `CLAUDE_CONFIG_DIR=/path/to/config claude auth login` with the folder shown and sign in to that account. Run the copied [Claude Code `/usage` command](https://code.claude.com/docs/en/commands) in Terminal. Use Claude Code 2.1.273 or later for the structured quota report.
+
+The Accounts tab shows available quota for both accounts. The **Usage & Resets** popover also lists both and controls their menu bar visibility. The menu bar shows only the active account by default. When both are visible, Personal appears before Team. **Menu bar → Claude → Both** shows all reported time windows. Imported snapshots expire at the reported reset or after six hours. Run the copied command again to refresh them. The app keeps only the quota numbers and timestamps from the report.
+
+In the switcher’s **Accounts** or **Settings** tab, **Usage Dashboard** opens [Cursor Usage](https://cursor.com/dashboard/usage). To add Cursor token counts to Analytics, export a usage CSV from Cursor and select **Import Usage CSV…** in Settings.
 
 ## Analytics tab (fork addition)
 
@@ -87,14 +90,13 @@ total tokens and estimated USD cost per day, week, month or the last 24 months, 
 
 1. [Build from source](#build-from-source), or download an upstream build from [Releases](https://github.com/lordydord/Codex-Account-Switcher/releases/latest) (Codex only), and move **AI Account Switcher** to Applications.
 2. The app isn’t notarised yet, so the first time, right-click it and choose **Open**.
-3. Install [codex-auth](https://www.npmjs.com/package/@loongphy/codex-auth) and sign in once for each ChatGPT account:
+3. Install [codex-auth](https://www.npmjs.com/package/@loongphy/codex-auth) and use **Add Codex Account** in the app for each ChatGPT account. The app opens the official Codex sign-in and imports the completed sign-in into the local account list.
 
    ```bash
    npm install -g @loongphy/codex-auth
-   codex-auth login
    ```
 
-**You’ll need:** macOS 14 or later (designed for macOS 27), the ChatGPT desktop app in Applications, and codex-auth.
+**You’ll need:** macOS 14 or later (designed for macOS 27), the ChatGPT desktop app in Applications, codex-auth, and an up-to-date [Codex CLI](https://developers.openai.com/codex/cli) for usage and reset credits.
 
 Each release includes a SHA-256 checksum so you can check the download.
 
@@ -107,14 +109,12 @@ Every switch follows the same routine:
 3. If it isn’t, restore the previous account and explain what happened.
 4. Quit and reopen ChatGPT on the new account.
 
-Auto-switch waits a short cooldown between switches, so it never bounces back and forth.
-
 Reset credits work the same careful way: using one always asks first. The app never retries a spend on its own, and only reports success once ChatGPT confirms the limit was reset.
 
 ## Privacy
 
 - The app uses the sign-ins codex-auth already keeps on your Mac. It adds no telemetry, no adverts and no extra account.
-- Your sign-ins are only used to talk to ChatGPT, to check your limits and reset credits.
+- The app asks the official Codex CLI about usage and reset credits over a local stdio connection. Claude sign-in is managed by Claude Code. Cursor CSV imports are read from disk.
 - This repository contains no credentials, tokens, account IDs or real email addresses. Every screenshot uses demo accounts.
 - **Diagnostics** in the ••• menu copies a health report you can share, without tokens or account IDs.
 
@@ -140,8 +140,8 @@ cd agent-account-switcher
 ```text
 Sources/main.swift                App entry point
 Sources/AppDelegate*.swift        Lifecycle, refresh and feature workflows
-Sources/Codex*.swift              Account files, CLI, HTTP and pure domain rules
-Sources/Claude*.swift             Models, Keychain, persistence, HTTP and controller
+Sources/Codex*.swift              Offline account registry helper, Codex App Server and domain rules
+Sources/Claude*.swift             Claude Code CLI sign-in and session status
 Sources/AccountPanelView.swift    Panel shell; feature bodies are in *PanelView.swift
 Sources/PanelModels.swift         Panel render state and callbacks
 Sources/AppPreferences.swift      Persisted settings and account labels

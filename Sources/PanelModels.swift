@@ -7,17 +7,17 @@ struct AccountPanelState: Equatable {
     let mode: AccountPanelMode
     let lastUpdatedText: String
     let lastError: String?
+    let codexUsageError: String?
+    var failedSavedQuotaEmails: Set<String> = []
     let isSwitching: Bool
     let isRedeemingReset: Bool
     let launchAtLoginEnabled: Bool
     let remindersEnabled: Bool
     let reminderThreshold: Int
-    let autoSwitchThreshold: Int
-    let autoSwitchMode: AutoSwitchMode
-    let autoResumeMode: AutoResumeMode
     let confirmBeforeSwitching: Bool
     let armedSwitchEmail: String?
     let resetCreditsByEmail: [String: ResetCreditsSnapshot]
+    let cachedResetBalancesByEmail: [String: CodexResetBalance]
     let health: PanelHealth
     let routeBProfiles: [RouteBProviderProfile]
     let selectedRouteBProfileID: String?
@@ -27,6 +27,8 @@ struct AccountPanelState: Equatable {
     let activeRefreshInterval: Int
     let idleRefreshInterval: Int
     let accountLabels: [String: String]
+    let claudeDisplayLabels: [String: String]
+    let cursorDisplayLabel: String?
     let claude: ClaudePanelState
     let codexUsageByEmail: [String: DirectUsageSnapshot]
     let cursor: CursorUsageState
@@ -39,6 +41,10 @@ struct AccountPanelState: Equatable {
     func label(for account: CodexAccount) -> String {
         accountLabels[account.email] ?? String(account.selector.prefix(1))
     }
+
+    func label(for account: ClaudeAccountSummary) -> String {
+        claudeDisplayLabels[account.id] ?? account.title
+    }
 }
 
 struct PanelHealth: Equatable {
@@ -46,7 +52,6 @@ struct PanelHealth: Equatable {
     let claude: [HealthStatus]
     let cursor: [HealthStatus]
     let notifications: HealthStatus
-    let update: HealthStatus
 }
 
 struct AccountPanelActions {
@@ -54,6 +59,7 @@ struct AccountPanelActions {
     let logoutAccount: (String, NSView) -> Void
     let refresh: () -> Void
     let editAccountLabel: (String, NSView) -> Void
+    let editCursorLabel: (NSView) -> Void
     let showResetCredits: () -> Void
     let redeemResetCredit: (String, String) -> Void
     let selectRouteBProfile: (String) -> Void
@@ -72,17 +78,25 @@ struct ClaudePanelState: Equatable {
     let accounts: [ClaudeAccountSummary]
     let lastError: String?
     let updatedText: String
-    let isSwitching: Bool
-    let isClaimingReset: Bool
+    let usageByAccount: [ClaudeUsageImport.Account: ClaudeUsageReading]
+    let usageConnected: Bool
+    let usageAvailable: Bool
+    var pendingProfile: ClaudeUsageImport.Account? = nil
+    var profileProgressText: String? = nil
+    var isSigningIn = false
+    var profiles: [ClaudeUsageImport.Account: ClaudeAccountSummary] = [:]
+    var terminalProfileLinked = false
 
-    var active: ClaudeAccountSummary? { accounts.first(where: \.isActive) }
+    var active: ClaudeAccountSummary? { accounts.first }
+    var activeUsageAccount: ClaudeUsageImport.Account? {
+        active.flatMap { ClaudeUsageImport.Account(subscription: $0.plan) }
+    }
 }
 
 struct ClaudePanelActions {
-    let switchAccount: (String) -> Void
     let signIn: (String?) -> Void
-    let remove: (String, NSView) -> Void
-    let useReset: (String, String) -> Void
+    let editAccountLabel: (String, NSView) -> Void
+    let switchProfile: (ClaudeUsageImport.Account) -> Void
 }
 
 struct AnalyticsPanelState: Equatable {

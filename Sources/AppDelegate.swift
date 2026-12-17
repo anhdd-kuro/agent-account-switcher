@@ -22,19 +22,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let apiTokenUsageService = "com.mohamedfuad.codexaccountswitcher.openai"
     let apiCodexKeyAccount = "codex-api-key"
     let apiUsageKeyAccount = "usage-api-key"
-    let autoSwitchNotificationCategory = "AUTO_SWITCH_CONFIRM"
-    let resumeNotificationCategory = "AUTO_RESUME_CONFIRM"
-    let switchNowActionIdentifier = "SWITCH_NOW"
-    let resumeNowActionIdentifier = "RESUME_NOW"
-    let cancelResumeActionIdentifier = "CANCEL_RESUME"
-    let autoResumeCodexReadyDelay: TimeInterval = 3.0
     let launchAgentIdentifier = "com.mohamedfuad.codexaccountswitcher"
     let switchHistoryDefaultsKey = "switchHistoryV1"
     let resetHistoryDefaultsKey = "resetHistoryV1"
     let lastSwitchDateDefaultsKey = "lastSuccessfulSwitchDate"
-    let switchCooldown: TimeInterval = 90
     let resetCreditsRefreshInterval: TimeInterval = 300
     let directUsageRefreshInterval: TimeInterval = 30
+    let savedQuotaRefreshInterval: TimeInterval = 900
+    var lastSavedQuotaRefreshAt: Date?
     var refreshTimer: Timer?
     let preferences = AppPreferences()
     let commands = CodexCommands()
@@ -42,9 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var codexAuthResolveFinished = false
     var lastPanelState: AccountPanelState?
     var currentStatusTitleKey = ""
-    var statusSpinnerFrame: Int?
     var accounts: [CodexAccount] = []
     var lastError: String?
+    var codexUsageError: String?
     var lastUpdatedAt: Date?
     var lastRefreshStartedAt: Date?
     var lastResetCreditsRefreshAt: Date?
@@ -52,10 +47,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var isRefreshing = false
     var isRefreshingResetCredits = false
     var pendingForceRefresh = false
-    var isSwitching = false
-    var isRedeemingReset = false
+    private var pendingSavedQuotaRefresh = false
+    var failedSavedQuotaEmails = Set<String>()
+    private var accountOperationGeneration = 0
+    var isSwitching = false {
+        didSet { if isSwitching && !oldValue { accountOperationGeneration += 1 } }
+    }
+    var isRedeemingReset = false {
+        didSet { if isRedeemingReset && !oldValue { accountOperationGeneration += 1 } }
+    }
     var resetStatusText: String?
     var directUsageSnapshotsByEmail: [String: DirectUsageSnapshot] = [:]
+    let codexUsageCache = CodexUsageCache()
+    let codexResetBalanceCache = CodexResetBalanceCache()
     var armedSwitchEmail: String?
     var armedSwitchClearWorkItem: DispatchWorkItem?
     var switchAnimationTimer: Timer?
@@ -65,27 +69,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var didResignActiveObserver: NSObjectProtocol?
     var suppressStatusToggleOpenUntil: Date?
     var panelRefreshScheduled = false
-    var statusAnimationTitle = "Switching"
+    var statusAnimationTitle: String?
     var statusAnimationGeneration = 0
     var notifiedLowUsageKeys = Set<String>()
-    var notifiedAutoSwitchPauseKeys = Set<String>()
-    var pendingResumeWorkItems: [String: DispatchWorkItem] = [:]
-    var savedClipboardString: String?
     weak var accountLabelField: NSTextField?
     var settingsPopover: NSPopover?
     var notificationHealthTitle = "Checking"
     var notificationHealthTone = PanelTheme.Tone.orange
-    var updateHealthTitle = "Check"
-    var updateHealthTone = PanelTheme.Tone.orange
     var resetCreditsByEmail: [String: ResetCreditsSnapshot] = [:]
-    let codexAuthStore = CodexAuthStore()
-    lazy var codex = CodexClient(authStore: codexAuthStore)
-    let claude = ClaudeController()
+    lazy var codex = CodexClient(commands: commands)
+    lazy var claude = ClaudeController(configurationDirectory: preferences.selectedClaudeDirectory)
+    var claudeAvailableForUsage = false
+    var claudeUsageConnected = false
+    var claudeUsage: ClaudeUsageReading?
+    var claudeSavedUsage: [ClaudeUsageImport.Account: ClaudeUsageReading] = [:]
+    var isReadingClaudeUsage = false
+    let claudeQuotaRefreshInterval: TimeInterval = 300
+    var lastClaudeQuotaRefreshStartedAt: Date?
+    var isRefreshingClaudeQuota = false
+    var claudeQuotaRefreshError: String?
+    var claudeUsageConfigurationRevision = 0
+    var lastClaudeUsageIdentity: String?
+    var didReadClaudeUsageIdentity = false
+    var claudeUsageIdentityChangedAt: Date?
+    var pendingClaudeProfile: ClaudeProfileRequest? {
+        didSet {
+            if oldValue?.id != pendingClaudeProfile?.id { updateStatusAnimationTimer() }
+        }
+    }
+    var isCheckingClaudeProfile = false
     let cursor = CursorUsageController()
     var cursorTimer: Timer?
     let analytics = AnalyticsController()
     var analyticsTimer: Timer?
-    var notifiedClaudeKeys = Set<String>()
     var demoMode: Bool {
         ProcessInfo.processInfo.environment["CODEX_ACCOUNT_SWITCHER_DEMO"] == "1"
     }
@@ -135,23 +151,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         migrateMenuBarUsageModeToFiveHourIfNeeded()
         removeLegacyApiModeDataIfNeeded()
-        DispatchQueue.global(qos: .utility).async {
-            let accountsDirectory = URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent(".codex/accounts", isDirectory: true)
-            _ = AuthBackupPruner.prune(in: accountsDirectory, keepingPerAccount: 10)
-        }
+        upgradeClaudeTerminalProfileIfNeeded()
         _ = codex
         configureNotifications()
         configureStatusButton()
         claude.isEnabled = !demoMode
         claude.onChange = { [weak self] in
-            self?.refreshUI()
-            self?.checkClaudeAutomation()
+            guard let self else { return }
+            if let account = self.activeClaudeQuotaAccount {
+                self.preferences.rememberClaudeDirectory(self.currentClaudeDirectory, for: account, profile: self.claude.active)
+            }
+            self.refreshClaudeUsage()
+            self.refreshUI()
         }
         claude.refresh()
         if !demoMode {
+            refreshClaudeUsage()
             analytics.onChange = { [weak self] in self?.refreshAccountPanelContentIfVisible() }
-            cursor.onChange = { [weak self] in self?.refreshAccountPanelContentIfVisible() }
+            cursor.onChange = { [weak self] in self?.refreshUI() }
             cursor.refresh()
             cursorTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.cursor.refresh() }
             analytics.refresh()
@@ -160,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         refreshAccounts(force: true)
         if ProcessInfo.processInfo.environment["CODEX_ACCOUNT_SWITCHER_CELEBRATE"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                Celebration.celebrate([WatchedLimit(key: "demo", title: "Claude 5h", remaining: 100)], anchor: self?.statusItem.button?.window?.frame)
+                Celebration.celebrate([WatchedLimit(key: "demo", title: "Codex 5h", remaining: 100)], anchor: self?.statusItem.button?.window?.frame)
             }
         }
         if showPanelOnLaunch {
@@ -184,6 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let timer = Timer(timeInterval: timerTickInterval, repeats: true) { [weak self] _ in
             self?.refreshAccountsIfNeeded()
             self?.claude.refreshIfNeeded()
+            self?.refreshClaudeUsage()
+            self?.refreshClaudeQuotas()
         }
         timer.tolerance = 1
         RunLoop.current.add(timer, forMode: .common)
@@ -219,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         refreshAccounts(force: false)
     }
 
-    func refreshAccounts(force: Bool = false, refreshResets: Bool = true) {
+    func refreshAccounts(force: Bool = false, includeSavedQuota: Bool = false) {
         guard !isSwitching, !isRedeemingReset else { return }
         if demoMode {
             accounts = demoAccounts()
@@ -229,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             refreshUI()
             return
         }
+        if includeSavedQuota { pendingSavedQuotaRefresh = true }
         guard !isRefreshing else {
             if force {
                 pendingForceRefresh = true
@@ -243,80 +263,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
         isRefreshing = true
-        lastRefreshStartedAt = Date()
-        let shouldRefreshResets = !isRefreshingResetCredits && RefreshPolicy.shouldRefresh(
-            lastRefresh: lastResetCreditsRefreshAt,
-            ttl: resetCreditsRefreshInterval,
-            force: force && refreshResets
+        // Inactive accounts are also read automatically, on a slower schedule than the active one.
+        let refreshSaved = pendingSavedQuotaRefresh || RefreshPolicy.shouldRefresh(
+            lastRefresh: lastSavedQuotaRefreshAt,
+            ttl: savedQuotaRefreshInterval,
+            force: false
         )
-        if shouldRefreshResets {
-            isRefreshingResetCredits = true
-        }
-        let shouldRefreshDirectUsage = RefreshPolicy.shouldRefresh(
+        pendingSavedQuotaRefresh = false
+        if refreshSaved { lastSavedQuotaRefreshAt = Date() }
+        let operationGeneration = accountOperationGeneration
+        lastRefreshStartedAt = Date()
+        let shouldRefreshStatus = !isRefreshingResetCredits && RefreshPolicy.shouldRefresh(
             lastRefresh: lastDirectUsageRefreshAt,
             ttl: directUsageRefreshInterval,
             force: force
         )
+        if shouldRefreshStatus { isRefreshingResetCredits = true }
         if force {
             refreshUI()
         }
         DispatchQueue.global(qos: .utility).async {
             let (completedResult, parsed) = self.commands.listCodexAccounts()
             Task {
-                async let resetTask: [String: ResetCreditsSnapshot] = completedResult.status == 0 && shouldRefreshResets
-                    ? self.codex.fetchResetCredits(for: parsed) : [:]
-                async let directUsageTask: [String: DirectUsageSnapshot] = completedResult.status == 0 && shouldRefreshDirectUsage
-                    ? self.codex.fetchDirectUsage(for: parsed) : [:]
-                let (resetResults, directUsageResults) = await (resetTask, directUsageTask)
+                let status = completedResult.status == 0 && shouldRefreshStatus
+                    ? await self.codex.fetchStatus(for: parsed) : nil
+                let saved = refreshSaved && completedResult.status == 0
+                    ? self.codex.savedUsage(listing: completedResult.output, export: self.commands.exportLogins) : nil
                 await MainActor.run {
-                self.isRefreshing = false
-                if shouldRefreshResets {
-                    self.isRefreshingResetCredits = false
-                }
-                var newAccounts: [CodexAccount]
-                let newError: String?
-                if completedResult.status == 0 {
-                    newAccounts = parsed
-                    newError = parsed.isEmpty ? "No codex-auth accounts found." : nil
-                } else {
-                    newAccounts = []
-                    newError = completedResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if completedResult.status == 0 {
-                    let validEmails = Set(newAccounts.map(\.email))
-                    self.directUsageSnapshotsByEmail = LastKnownGoodSnapshotPolicy.merged(
-                        current: self.directUsageSnapshotsByEmail,
-                        successful: directUsageResults,
-                        validKeys: validEmails
-                    )
-                    if shouldRefreshDirectUsage {
-                        self.lastDirectUsageRefreshAt = Date()
+                    self.isRefreshing = false
+                    if shouldRefreshStatus { self.isRefreshingResetCredits = false }
+                    guard self.accountOperationGeneration == operationGeneration else {
+                        if self.pendingForceRefresh && !self.isSwitching && !self.isRedeemingReset {
+                            self.pendingForceRefresh = false
+                            self.refreshAccounts(force: true)
+                        }
+                        return
                     }
-                }
-                newAccounts = self.applyingDirectUsageSnapshots(to: newAccounts)
+                    var newAccounts: [CodexAccount]
+                    let newError: String?
+                    if completedResult.status == 0 {
+                        newAccounts = parsed
+                        newError = parsed.isEmpty ? "No codex-auth accounts found." : nil
+                    } else {
+                        newAccounts = []
+                        newError = completedResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    let activeEmails = Set(newAccounts.filter(\.isActive).map(\.email))
+                    if let saved {
+                        self.failedSavedQuotaEmails = []
+                        for account in newAccounts where !account.isActive {
+                            if let usage = saved[account.email] {
+                                self.codexUsageCache.recordVerified(usage, for: account)
+                            } else {
+                                self.failedSavedQuotaEmails.insert(account.email)
+                            }
+                        }
+                    } else {
+                        self.failedSavedQuotaEmails.formIntersection(newAccounts.filter { !$0.isActive }.map(\.email))
+                    }
+                    let previousResetCredits = self.resetCreditsByEmail
+                    let previousUsageError = self.codexUsageError
+                    if let status {
+                        self.directUsageSnapshotsByEmail = status.usage
+                        if let active = newAccounts.first(where: \.isActive),
+                           CodexClient.verifiedActiveEmail(in: newAccounts) == active.email {
+                            if let usage = status.usage[active.email] {
+                                self.codexUsageCache.record(usage, for: active)
+                            }
+                            if let resets = status.resets[active.email] {
+                                self.codexResetBalanceCache.record(resets, for: active)
+                            }
+                        }
+                        self.resetCreditsByEmail = status.resets
+                        self.codexUsageError = status.usageError
+                        self.lastDirectUsageRefreshAt = Date()
+                        self.lastResetCreditsRefreshAt = Date()
+                    } else {
+                        self.directUsageSnapshotsByEmail = self.directUsageSnapshotsByEmail.filter { activeEmails.contains($0.key) }
+                        self.resetCreditsByEmail = self.resetCreditsByEmail.filter { activeEmails.contains($0.key) }
+                        if activeEmails != Set(self.accounts.filter(\.isActive).map(\.email)) {
+                            self.codexUsageError = nil
+                        }
+                    }
+                    newAccounts = self.applyingDirectUsageSnapshots(to: newAccounts)
 
-                let previousResetCredits = self.resetCreditsByEmail
-                if completedResult.status == 0 && shouldRefreshResets {
-                    self.resetCreditsByEmail = resetResults
-                    self.lastResetCreditsRefreshAt = Date()
-                }
+                    let stateChanged = newAccounts != self.accounts || newError != self.lastError
+                        || self.resetCreditsByEmail != previousResetCredits || self.codexUsageError != previousUsageError
+                    if completedResult.status == 0 {
+                        self.lastUpdatedAt = Date()
+                    }
+                    if stateChanged || force || self.accountPanel?.isVisible == true {
+                        self.accounts = newAccounts
+                        self.lastError = newError
+                        self.checkUsageReminder()
+                        self.refreshUI()
+                    }
 
-                let stateChanged = newAccounts != self.accounts || newError != self.lastError || self.resetCreditsByEmail != previousResetCredits
-                if completedResult.status == 0 {
-                    self.lastUpdatedAt = Date()
-                }
-                if stateChanged || force || self.accountPanel?.isVisible == true {
-                    self.accounts = newAccounts
-                    self.lastError = newError
-                    self.checkUsageReminder()
-                    self.checkAutoSwitch()
-                    self.refreshUI()
-                }
-
-                if self.pendingForceRefresh {
-                    self.pendingForceRefresh = false
-                    self.refreshAccounts(force: true, refreshResets: false)
-                }
+                    if self.pendingForceRefresh {
+                        self.pendingForceRefresh = false
+                        self.refreshAccounts(force: true)
+                    }
                 }
             }
         }
@@ -324,13 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func refreshUI() {
         celebrateLimitResets()
-        if !isSwitching {
-            if accounts.contains(where: { $0.isActive }) || claude.active != nil {
-                updateStatusTitle()
-            } else {
-                clearStatusTitle()
-            }
-        }
+        updateStatusTitle()
         if accountPanel?.isVisible == true {
             refreshAccountPanelContentIfVisible()
         } else {
@@ -364,8 +404,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc func refreshNow() {
-        refreshAccounts(force: true)
+        refreshAccounts(force: true, includeSavedQuota: accountPanelMode != .resets)
         claude.refresh()
+        refreshClaudeUsage()
+        if accountPanelMode != .resets { refreshClaudeQuotas(force: true) }
+        if !demoMode { cursor.refresh() }
     }
 
     var demoScenario: String? {

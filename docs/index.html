@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0B1324">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Codex Account Switcher for Mac">
-  <meta property="og:description" content="See every ChatGPT account's Codex limits from the menu bar, and switch in one click.">
+  <meta property="og:description" content="See your active Codex limits from the menu bar and switch between saved accounts.">
   <meta property="og:image" content="https://lordydord.github.io/Codex-Account-Switcher/assets/og-image.png">
   <meta property="og:url" content="https://lordydord.github.io/Codex-Account-Switcher/">
   <meta name="twitter:card" content="summary_large_image">
@@ -135,7 +135,7 @@
     <section class="feature feature-switch" aria-labelledby="switch-title">
       <figure class="feature-shot">
         <img src="assets/screens/four-dark.webp" width="372" height="606" loading="lazy"
-             alt="Four accounts: one active, one suggested as best next, one waiting for confirmation, and one that needs signing in again">
+             alt="Earlier Accounts preview with four demo accounts">
       </figure>
       <div class="feature-copy">
         <h2 id="switch-title">One click to switch, checked before ChatGPT reopens</h2>
@@ -153,12 +153,12 @@
     <section class="feature feature-resets" aria-labelledby="resets-title">
       <div class="feature-copy">
         <h2 id="resets-title">Use reset credits before they expire</h2>
-        <p>See every reset credit across your accounts, soonest first, coloured by how close each one is to expiring.</p>
+        <p>See reset credits for the active Codex account, sorted by expiry.</p>
         <p>Using a credit always asks first. The app only reports success once ChatGPT confirms your limit really was reset, and it never retries a spend on its own.</p>
       </div>
       <figure class="feature-shot">
         <img src="assets/screens/resets-dark.webp" width="372" height="596" loading="lazy"
-             alt="The Resets tab: five credits across two accounts, with the next one expiring in five days">
+             alt="Earlier Resets preview with synthetic credits">
       </figure>
     </section>
 
@@ -168,10 +168,8 @@
              alt="The Settings tab with menu bar options and automation switches">
       </figure>
       <div class="feature-copy">
-        <h2 id="auto-title">Let it handle low limits for you</h2>
+        <h2 id="auto-title">Get a reminder when you run low</h2>
         <dl class="options">
-          <div><dt>Auto-switch</dt><dd>When the 5-hour window drops to your threshold, it asks first or switches straight away, picking the account with the most room.</dd></div>
-          <div><dt>Auto-resume</dt><dd>After a switch, it can paste a short prompt so Codex carries on with the task.</dd></div>
           <div><dt>Usage reminders</dt><dd>A notification when the account you’re using runs low.</dd></div>
           <div><dt>Follow ChatGPT</dt><dd>Show the switcher only while ChatGPT is open.</dd></div>
         </dl>
@@ -227,7 +225,7 @@ codex-auth login</code></pre>
         </details>
         <details>
           <summary>Does it store my passwords or tokens?</summary>
-          <p>No. Your saved sign-ins stay in codex-auth’s own folder on your Mac. The switcher reads them only to check your limits and reset credits, and never sends them anywhere else.</p>
+          <p>No. Your saved sign-ins stay in codex-auth’s own folder on your Mac. The switcher reads limits and reset credits through the official Codex CLI.</p>
         </details>
         <details>
           <summary>Can it spend reset credits by itself?</summary>

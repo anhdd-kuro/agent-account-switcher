@@ -63,7 +63,7 @@ extension AppDelegate {
         presentPanel(mode: .usage)
         let isStale = lastUpdatedAt.map { Date().timeIntervalSince($0) > 10 } ?? true
         if isStale {
-            refreshAccounts(force: true, refreshResets: false)
+            refreshAccounts(force: true)
         }
     }
 
@@ -118,22 +118,37 @@ extension AppDelegate {
         guard settingsPopover == nil, previousView?.keepsInteractionAnchor != true else { return }
         let state = AccountPanelState(
             accounts: toolbarAccounts(), activeAccount: accounts.first(where: \.isActive), mode: accountPanelMode,
-            lastUpdatedText: lastUpdatedText(), lastError: lastError, isSwitching: isSwitching, isRedeemingReset: isRedeemingReset,
+            lastUpdatedText: lastUpdatedText(), lastError: lastError, codexUsageError: codexUsageError,
+            failedSavedQuotaEmails: failedSavedQuotaEmails,
+            isSwitching: isSwitching, isRedeemingReset: isRedeemingReset,
             launchAtLoginEnabled: launchAtLoginEnabled(), remindersEnabled: preferences.remindersEnabled,
-            reminderThreshold: preferences.reminderThreshold, autoSwitchThreshold: preferences.autoSwitchThreshold,
-            autoSwitchMode: preferences.autoSwitchMode, autoResumeMode: preferences.autoResumeMode,
+            reminderThreshold: preferences.reminderThreshold,
             confirmBeforeSwitching: demoScenario == "four" ? true : preferences.confirmBeforeSwitching,
             armedSwitchEmail: demoScenario == "four" ? "creative@example.com" : armedSwitchEmail,
-            resetCreditsByEmail: resetCreditsByEmail, health: panelHealth(),
+            resetCreditsByEmail: resetCreditsByEmail,
+            cachedResetBalancesByEmail: codexResetBalanceCache.balances(for: demoMode || accountPanelMode != .resets ? [] : accounts),
+            health: panelHealth(),
             routeBProfiles: routeBProviderProfiles,
             selectedRouteBProfileID: UserDefaults.standard.string(forKey: selectedRouteBProfileDefaultsKey),
-            usageMode: preferences.usageMode, claudeUsageMode: preferences.claudeUsageMode, toolbarDisplayStyle: preferences.toolbarDisplayStyle,
+            usageMode: preferences.usageMode, claudeUsageMode: preferences.claudeUsageMode,
+            toolbarDisplayStyle: preferences.toolbarDisplayStyle,
             activeRefreshInterval: preferences.activeRefreshInterval, idleRefreshInterval: preferences.idleRefreshInterval,
             accountLabels: Dictionary(uniqueKeysWithValues: accounts.map { ($0.email, toolbarLabel(for: $0)) }),
+            claudeDisplayLabels: preferences.claudeDisplayLabels, cursorDisplayLabel: preferences.cursorDisplayLabel,
             claude: ClaudePanelState(accounts: claude.accounts, lastError: claude.lastError, updatedText: claude.updatedText,
-                                     isSwitching: claude.isSwitching, isClaimingReset: claude.isClaimingReset),
-            codexUsageByEmail: directUsageSnapshotsByEmail, cursor: cursor.state,
-            menuBarPreview: menuBarUsageParts().map(\.part),
+                                     usageByAccount: Dictionary(uniqueKeysWithValues: ClaudeUsageImport.Account.allCases.compactMap { account in
+                                         claudeQuota(for: account).map { (account, $0) }
+                                     }), usageConnected: claudeUsageConnected,
+                                     usageAvailable: claudeAvailableForUsage, pendingProfile: pendingClaudeProfile?.account,
+                                     profileProgressText: pendingClaudeProfile?.progressText,
+                                     isSigningIn: pendingClaudeProfile?.loginDeadline != nil,
+                                     profiles: Dictionary(uniqueKeysWithValues: ClaudeUsageImport.Account.allCases.compactMap { account in
+                                         preferences.savedClaudeProfile(for: account).map { (account, $0) }
+                                     }), terminalProfileLinked: preferences.claudeTerminalProfileEnabled),
+            codexUsageByEmail: codexUsageCache.snapshots(for: demoMode ? [] : accounts)
+                .merging(directUsageSnapshotsByEmail) { _, live in live },
+            cursor: cursor.state,
+            menuBarPreview: menuBarUsageParts(showProgress: false).map(\.part),
             analytics: AnalyticsPanelState(snapshot: analytics.snapshot, status: analytics.status, period: analytics.period),
             toastOnReset: Celebration.toastEnabled, confettiOnReset: Celebration.confettiEnabled,
             reopenOnSameDesktop: SpaceRestorer.isEnabled
@@ -145,6 +160,7 @@ extension AppDelegate {
             logoutAccount: { [weak self] in self?.confirmLogoutAccount($0, from: $1) },
             refresh: { [weak self] in self?.refreshNow() },
             editAccountLabel: { [weak self] in self?.showAccountLabelEditor(email: $0, from: $1) },
+            editCursorLabel: { [weak self] in self?.showCursorLabelEditor(from: $0) },
             showResetCredits: { [weak self] in self?.showResetCreditsPanel() },
             redeemResetCredit: { [weak self] in self?.redeemResetCreditFromPanel(email: $0, creditID: $1) },
             selectRouteBProfile: { [weak self] in self?.selectRouteBProfile($0) },
@@ -152,10 +168,9 @@ extension AppDelegate {
             panelInteractionEnded: { [weak self] in self?.refreshAccountPanelContentIfVisible() },
             close: { NSApp.terminate(nil) },
             claude: ClaudePanelActions(
-                switchAccount: { [weak self] in self?.switchClaudeAccount($0) },
                 signIn: { [weak self] in self?.signInToClaude(email: $0) },
-                remove: { [weak self] in self?.confirmRemoveClaudeAccount($0, from: $1) },
-                useReset: { [weak self] in self?.confirmClaudeReset(profileID: $0, grantID: $1) }
+                editAccountLabel: { [weak self] in self?.showClaudeLabelEditor(id: $0, from: $1) },
+                switchProfile: { [weak self] in self?.requestClaudeProfile($0) }
             ),
             analytics: AnalyticsPanelActions(selectPeriod: { [weak self] in self?.analytics.select($0) },
                                             refresh: { [weak self] in self?.analytics.refresh() })
@@ -172,18 +187,13 @@ extension AppDelegate {
     }
 
     func handlePanelSwitchRequest(_ email: String) {
-        guard !isSwitching else { return }
-        if preferences.confirmBeforeSwitching {
-            if armedSwitchEmail == email {
-                clearArmedSwitch()
-                closeAccountPanel()
-                switchTo(query: email)
-            } else {
-                armSwitchConfirmation(for: email)
-            }
+        guard !isSwitching, !isRedeemingReset else { return }
+        if preferences.confirmBeforeSwitching, armedSwitchEmail != email {
+            armSwitchConfirmation(for: email)
             return
         }
 
+        clearArmedSwitch()
         closeAccountPanel()
         switchTo(query: email)
     }
@@ -228,20 +238,46 @@ extension AppDelegate {
         } else {
             codexRefresh = ("Waiting", .orange)
         }
-        let claudeCLIAvailable = ClaudeCLI.executable() != nil
-        let claudeSignedIn = claude.active.map { !$0.needsLogin } == true
-        let claudeUsageIssue = claude.active?.usageError ?? claude.accounts.lazy.compactMap(\.usageError).first
-        let claudeUsage: (value: String, tone: PanelTheme.Tone)
-        if claude.isRefreshing {
-            claudeUsage = ("Refreshing", .orange)
-        } else if !claudeSignedIn {
-            claudeUsage = ("Unavailable", .orange)
-        } else if claudeUsageIssue != nil {
-            claudeUsage = ("Issues", .orange)
-        } else if claude.lastUpdatedAt == nil {
-            claudeUsage = ("Waiting", .orange)
+        let claudeCLIAvailable = claudeAvailableForUsage
+        let claudeSession: (value: String, tone: PanelTheme.Tone)
+        if !claudeCLIAvailable {
+            claudeSession = ("No CLI", .red)
+        } else if claude.isRefreshing {
+            claudeSession = ("Checking", .orange)
+        } else if claude.lastError != nil {
+            claudeSession = ("Unavailable", .orange)
+        } else if claude.active != nil {
+            claudeSession = ("Signed in", .green)
         } else {
-            claudeUsage = ("Ready", .green)
+            claudeSession = ("Signed out", .neutral)
+        }
+        let active = accounts.first(where: \.isActive)
+        let usageStatus: HealthStatus
+        if let active, directUsageSnapshotsByEmail[active.email] != nil {
+            usageStatus = HealthStatus(title: "Usage", value: "Ready", tone: .green, updatedAt: lastDirectUsageRefreshAt)
+        } else if isRefreshingResetCredits {
+            usageStatus = HealthStatus(title: "Usage", value: "Checking", tone: .orange)
+        } else if let active {
+            let resetStatus = resetCreditsByEmail[active.email]
+            usageStatus = HealthStatus(title: "Usage", value: resetStatus?.needsLogin == true ? "Sign in" : "Unavailable",
+                                       tone: .orange, detail: codexUsageError ?? resetStatus?.lastError)
+        } else {
+            usageStatus = HealthStatus(title: "Usage", value: "No account", tone: .neutral)
+        }
+        let claudeUsageStatus: HealthStatus
+        let latestClaudeUsage = ClaudeUsageImport.Account.allCases.compactMap { claudeQuota(for: $0)?.observedAt }.max()
+        if isRefreshingClaudeQuota {
+            claudeUsageStatus = HealthStatus(title: "Usage", value: "Refreshing", tone: .orange, updatedAt: latestClaudeUsage)
+        } else if let claudeQuotaRefreshError {
+            claudeUsageStatus = HealthStatus(title: "Usage", value: "Refresh failed", tone: .orange,
+                                             detail: claudeQuotaRefreshError, updatedAt: latestClaudeUsage)
+        } else if let latestClaudeUsage {
+            claudeUsageStatus = HealthStatus(title: "Usage", value: "Ready", tone: .green, updatedAt: latestClaudeUsage)
+        } else if claudeUsageConnected {
+            claudeUsageStatus = HealthStatus(title: "Usage", value: "Waiting", tone: .orange,
+                                             detail: "Waiting for a Claude Code reply with plan limits. Project or managed status lines may override this setting.")
+        } else {
+            claudeUsageStatus = HealthStatus(title: "Usage", value: "On Claude", tone: .neutral)
         }
         return PanelHealth(
             codex: [
@@ -251,20 +287,16 @@ extension AppDelegate {
                     tone: codexAuthOK ? .green : (authStillChecking ? .orange : .red)
                 ),
                 HealthStatus(title: "Desktop", value: codexAppOK ? "Found" : "Missing", tone: codexAppOK ? .green : .red),
-                HealthStatus(title: "Refresh", value: codexRefresh.value, tone: codexRefresh.tone, detail: lastError, updatedAt: lastUpdatedAt)
+                HealthStatus(title: "Accounts", value: codexRefresh.value, tone: codexRefresh.tone, detail: lastError, updatedAt: lastUpdatedAt),
+                usageStatus
             ],
             claude: [
-                HealthStatus(
-                    title: "Session",
-                    value: claudeCLIAvailable ? (claudeSignedIn ? "OK" : "Signed out") : "No CLI",
-                    tone: claudeCLIAvailable && claudeSignedIn ? .green : .red
-                ),
-                HealthStatus(title: "Usage", value: claudeUsage.value, tone: claudeUsage.tone,
-                             detail: claudeUsageIssue, updatedAt: claude.lastUpdatedAt)
+                HealthStatus(title: "Session", value: claudeSession.value, tone: claudeSession.tone,
+                             detail: claude.lastError, updatedAt: claude.lastUpdatedAt),
+                claudeUsageStatus
             ],
             cursor: cursor.state.isInstalled ? [HealthStatus(title: "Usage", value: "On Cursor", tone: .neutral)] : [],
-            notifications: HealthStatus(title: "Notifications", value: notificationHealthTitle, tone: notificationHealthTone),
-            update: HealthStatus(title: "Update", value: updateHealthTitle, tone: updateHealthTone)
+            notifications: HealthStatus(title: "Notifications", value: notificationHealthTitle, tone: notificationHealthTone)
         )
     }
 

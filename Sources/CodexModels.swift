@@ -10,7 +10,7 @@ struct CodexAccount: Equatable {
     let weeklyRemaining: Int?
     let lastActivity: String
     let isActive: Bool
-    /// Raw `plan_type` from the usage endpoint, e.g. `self_serve_business_prolite`.
+    /// Plan type from Codex App Server, e.g. `self_serve_business_prolite`.
     var planType: String? = nil
 
     /// Pro plans and Business premium (prolite) seats only have a weekly limit; their 5-hour figure is a placeholder.
@@ -69,21 +69,30 @@ struct ResetCreditsSnapshot: Equatable {
     }
 }
 
-struct UsageLimitWindowSnapshot: Equatable {
+struct CodexResetBalance: Codable, Equatable {
+    let count: Int
+    let observedAt: Date
+    let validUntil: Date
+    /// Expiry of each available credit, when every credit reported one.
+    var expiries: [Date]? = nil
+}
+
+struct UsageLimitWindowSnapshot: Equatable, Codable {
     let remainingPercent: Int
     let resetAt: Date?
 }
 
-struct DirectUsageSnapshot: Equatable {
+struct DirectUsageSnapshot: Equatable, Codable {
     let fiveHour: UsageLimitWindowSnapshot
     let weekly: UsageLimitWindowSnapshot
     var planType: String? = nil
+    var fiveHourReported = true
+    var weeklyReported = true
 }
 
 struct ResetConsumeReceipt {
-    let code: String
-    let windowsReset: Int
-    let message: String
+    let usageBefore: DirectUsageSnapshot?
+    let creditCountBefore: Int?
 }
 
 struct ResetVerificationOutcome {
@@ -103,22 +112,12 @@ enum ResetCreditsFetchResult {
 
 enum ResetCreditRedemptionResult {
     case success(ResetConsumeReceipt)
+    case unconfirmed(ResetConsumeReceipt)
     case failure(String)
 }
 
 enum DirectUsageFetchResult {
     case success(DirectUsageSnapshot)
-    case failure(String)
-}
-
-struct SavedAccountAuth {
-    let email: String
-    let accessToken: String
-    let accountID: String
-}
-
-enum SavedAccountAuthResult {
-    case success(SavedAccountAuth)
     case failure(String)
 }
 
@@ -129,10 +128,10 @@ extension CodexAccount {
             selector: self.selector,
             email: self.email,
             plan: self.plan,
-            fiveHourUsage: CodexUsageText.direct(usage.fiveHour, weekly: false),
-            weeklyUsage: CodexUsageText.direct(usage.weekly, weekly: true),
-            fiveHourRemaining: hasFiveHourLimit ? usage.fiveHour.remainingPercent : usage.weekly.remainingPercent,
-            weeklyRemaining: usage.weekly.remainingPercent,
+            fiveHourUsage: hasFiveHourLimit && usage.fiveHourReported ? CodexUsageText.direct(usage.fiveHour, weekly: false) : "-",
+            weeklyUsage: usage.weeklyReported ? CodexUsageText.direct(usage.weekly, weekly: true) : "-",
+            fiveHourRemaining: hasFiveHourLimit && usage.fiveHourReported ? usage.fiveHour.remainingPercent : nil,
+            weeklyRemaining: usage.weeklyReported ? usage.weekly.remainingPercent : nil,
             lastActivity: self.lastActivity,
             isActive: self.isActive,
             planType: usage.planType ?? self.planType
@@ -154,14 +153,24 @@ struct ResetConfirmation {
     let creditConfirmed: Bool
     let usageConfirmed: Bool
 
-    init(previousCreditCount: Int?, currentCreditCount: Int?, receipt: ResetConsumeReceipt, usage: DirectUsageSnapshot?) {
-        if let before = previousCreditCount, let after = currentCreditCount {
-            creditConfirmed = after < before
+    init(currentCreditCount: Int?, receipt: ResetConsumeReceipt, usage: DirectUsageSnapshot?) {
+        if let before = receipt.creditCountBefore {
+            creditConfirmed = currentCreditCount.map { $0 < before } ?? false
         } else {
-            creditConfirmed = previousCreditCount == nil && receipt.windowsReset > 0
+            creditConfirmed = true
         }
-        usageConfirmed = usage.map {
-            $0.fiveHour.remainingPercent >= 95 && (receipt.windowsReset <= 1 || $0.weekly.remainingPercent >= 95)
-        } ?? false
+        guard let before = receipt.usageBefore, let usage else {
+            usageConfirmed = false
+            return
+        }
+        func refilled(_ previous: UsageLimitWindowSnapshot, _ current: UsageLimitWindowSnapshot) -> Bool {
+            guard current.remainingPercent >= 95 else { return false }
+            if current.remainingPercent > previous.remainingPercent { return true }
+            guard let old = previous.resetAt, let new = current.resetAt else { return false }
+            return new > old
+        }
+        let short = before.fiveHourReported && usage.fiveHourReported && refilled(before.fiveHour, usage.fiveHour)
+        let weekly = before.weeklyReported && usage.weeklyReported && refilled(before.weekly, usage.weekly)
+        usageConfirmed = short || weekly
     }
 }

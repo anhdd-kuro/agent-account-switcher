@@ -28,27 +28,9 @@ extension AppDelegate {
         button.needsDisplay = true
     }
 
-    func clearStatusTitle() {
-        currentStatusTitleKey = ""
-        guard let button = statusItem.button else { return }
-        button.title = ""
-        button.attributedTitle = NSAttributedString(string: "")
-        button.image = MenuBarGlyph.symbol("arrow.left.arrow.right", color: nil)
-        button.imagePosition = .imageOnly
-        button.setAccessibilityLabel("AI Account Switcher")
-        statusItem.length = NSStatusItem.variableLength
-        button.needsDisplay = true
-    }
-
     func statusItemContent() -> (image: NSImage?, title: NSAttributedString, accessibilityLabel: String) {
         let compact = preferences.toolbarDisplayStyle == .compact
         let fontSize: CGFloat = compact ? 11 : 12.5
-        let diameter: CGFloat = compact ? 11 : 13
-        if let resetStatusText {
-            let color: NSColor = resetStatusText.hasPrefix("Switching") ? .systemBlue : .systemOrange
-            let image = statusSpinnerFrame.map { MenuBarGlyph.spinner(frame: $0, color: color, diameter: diameter) }
-            return (image, statusTitle(resetStatusText, size: fontSize, color: nil), resetStatusText)
-        }
         let parts = menuBarUsageParts()
         guard !parts.isEmpty else {
             return (MenuBarGlyph.symbol("arrow.left.arrow.right", color: nil), NSAttributedString(string: ""), "AI Account Switcher")
@@ -57,68 +39,92 @@ extension AppDelegate {
         return (nil, title, parts.map(\.spoken).joined(separator: ". "))
     }
 
-    func menuBarUsageParts() -> [(part: MenuBarGlyph.UsagePart, spoken: String)] {
+    func menuBarUsageParts(showProgress: Bool = true) -> [(part: MenuBarGlyph.UsagePart, spoken: String)] {
         var parts: [(part: MenuBarGlyph.UsagePart, spoken: String)] = []
-        if preferences.usageMode != .off, let account = toolbarStatusAccounts().first {
-            if account.needsLogin {
-                parts.append((.init(logo: "logo-openai", text: "Sign in", isLow: true), "Codex needs a fresh sign-in"))
-            } else {
-                let percent = toolbarUsagePercent(for: account)
-                let snapshot = directUsageSnapshotsByEmail[account.email]
-                let reset = MenuBarGlyph.relativeReset(preferences.usageMode == .fiveHour && account.hasFiveHourLimit ? snapshot?.fiveHour.resetAt : snapshot?.weekly.resetAt)
-                if preferences.usageMode == .both, account.hasFiveHourLimit {
-                    let five = account.fiveHourRemaining, week = account.weeklyRemaining
-                    parts.append((.init(logo: "logo-openai", text: "\(remainingPercentText( five)) \(remainingPercentText( week))", isLow: min(five ?? 100, week ?? 100) < 10, lines: [["5h", remainingPercentText( five), MenuBarGlyph.relativeReset(snapshot?.fiveHour.resetAt) ?? ""], ["7d", remainingPercentText( week), MenuBarGlyph.relativeReset(snapshot?.weekly.resetAt) ?? ""]]), "Codex 5-hour \(remainingPercentText( five)), weekly \(remainingPercentText( week)) left"))
+        if preferences.usageMode != .off {
+            var codexPart: (part: MenuBarGlyph.UsagePart, spoken: String)?
+            if let account = toolbarStatusAccounts().first {
+                if account.needsLogin {
+                    codexPart = (.init(logo: "logo-openai", text: "Sign in", isLow: true), "Codex needs a fresh sign-in")
                 } else {
-                    parts.append((.init(logo: "logo-openai", text: remainingPercentText( percent), isLow: (percent ?? 100) < 10, reset: reset), "Codex \(remainingPercentText( percent)) left"))
+                    let snapshot = directUsageSnapshotsByEmail[account.email]
+                    let mode = account.hasFiveHourLimit ? preferences.usageMode : .weekly
+                    codexPart = menuBarQuotaPart(provider: "Codex", logo: "logo-openai", mode: mode,
+                                                 fiveHour: (account.fiveHourRemaining, snapshot?.fiveHour.resetAt),
+                                                 weekly: (account.weeklyRemaining, snapshot?.weekly.resetAt))
                 }
             }
+            if showProgress, let operation = statusAnimationTitle {
+                var part = operation == "Switching" ? codexPart?.part : nil
+                if part == nil { part = .init(logo: "logo-openai", text: "\(operation)…", isLow: false) }
+                part?.spinnerFrame = switchAnimationFrame
+                if let part { codexPart = (part, "Codex \(operation.lowercased())…") }
+            } else if showProgress, let resetStatusText {
+                codexPart = (.init(logo: "logo-openai", text: resetStatusText, isLow: false), "Codex \(resetStatusText)")
+            }
+            if let codexPart { parts.append(codexPart) }
         }
-        if preferences.claudeUsageMode != .off, let account = claude.active {
-            let percent = claudeToolbarPercent(account)
-            let reset = account.needsLogin ? nil : MenuBarGlyph.relativeReset(preferences.claudeUsageMode == .fiveHour && account.hasFiveHourLimit ? account.fiveHourResetAt : account.weeklyResetAt)
-            if preferences.claudeUsageMode == .both, account.hasFiveHourLimit, !account.needsLogin {
-                let five = account.fiveHourRemaining, week = account.weeklyRemaining
-                parts.append((.init(logo: "logo-claude", text: "\(remainingPercentText( five)) \(remainingPercentText( week))", isLow: min(five ?? 100, week ?? 100) < 10, lines: [["5h", remainingPercentText( five), MenuBarGlyph.relativeReset(account.fiveHourResetAt) ?? ""], ["7d", remainingPercentText( week), MenuBarGlyph.relativeReset(account.weeklyResetAt) ?? ""]]), "Claude \(account.title) 5-hour \(remainingPercentText( five)), weekly \(remainingPercentText( week)) left"))
-            } else {
-                parts.append((.init(logo: "logo-claude", text: account.needsLogin ? "Sign in" : remainingPercentText( percent), isLow: account.needsLogin || (percent ?? 100) < 10, reset: reset), "Claude \(account.title) \(remainingPercentText( percent)) left"))
+        if preferences.claudeUsageMode != .off {
+            let visibleAccounts = ClaudeUsageImport.Account.allCases.filter {
+                preferences.showsClaudeQuotaInMenuBar($0, active: activeClaudeQuotaAccount)
+            }
+            let switchingAccount = showProgress ? pendingClaudeProfile?.account : nil
+            let loadingAccount = switchingAccount.flatMap { target in
+                visibleAccounts.first(where: { $0 == target }) ?? visibleAccounts.first(where: { $0 == activeClaudeQuotaAccount }) ?? visibleAccounts.first
+            }
+            for account in visibleAccounts {
+                let quota = claudeQuota(for: account)
+                let name = "Claude \(account.rawValue.capitalized)"
+                var part = menuBarQuotaPart(provider: name, logo: "logo-claude", mode: preferences.claudeUsageMode,
+                                            fiveHour: (quota?.fiveHour?.remainingPercent, quota?.fiveHour?.resetAt),
+                                            weekly: (quota?.weekly?.remainingPercent, quota?.weekly?.resetAt))
+                    ?? (.init(logo: "logo-claude", text: "", isLow: false), "\(name) quota unavailable")
+                if account == loadingAccount, let switchingAccount {
+                    part.part.spinnerFrame = switchAnimationFrame
+                    let action = if let request = pendingClaudeProfile, request.loginDeadline != nil { "signing in to" }
+                        else if pendingClaudeProfile?.openInTerminal == true { "opening" }
+                        else { "switching to" }
+                    part.spoken = "Claude \(action) \(switchingAccount.rawValue.capitalized)…"
+                }
+                parts.append(part)
             }
         }
         return parts
     }
 
-    func statusTitle(_ text: String, size: CGFloat, color: NSColor?) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold),
-            .foregroundColor: color ?? NSColor.labelColor
-        ])
-    }
-
-    func claudeToolbarPercent(_ account: ClaudeAccountSummary) -> Int? {
-        if account.needsLogin { return 0 }
-        return preferences.claudeUsageMode == .fiveHour && account.hasFiveHourLimit ? account.fiveHourRemaining : account.weeklyRemaining
+    private func menuBarQuotaPart(provider: String, logo: String, mode: UsageDisplayMode,
+                                  fiveHour: (percent: Int?, reset: Date?), weekly: (percent: Int?, reset: Date?))
+        -> (part: MenuBarGlyph.UsagePart, spoken: String)? {
+        let windows = [
+            (label: "5h", spoken: "5-hour", quota: mode == .fiveHour || mode == .both ? fiveHour : (nil, nil)),
+            (label: "7d", spoken: "weekly", quota: mode == .weekly || mode == .both ? weekly : (nil, nil))
+        ].compactMap { window -> (label: String, spoken: String, percent: Int, reset: String?)? in
+            guard let percent = window.quota.percent else { return nil }
+            return (window.label, window.spoken, percent, MenuBarGlyph.relativeReset(window.quota.reset))
+        }
+        guard let first = windows.first else { return nil }
+        let stacked = windows.count > 1
+        let lines = stacked ? windows.map { [$0.label, remainingPercentText($0.percent), $0.reset ?? ""] } : nil
+        let spoken = windows.map { "\($0.spoken) \(remainingPercentText($0.percent))" }.joined(separator: ", ")
+        let part = MenuBarGlyph.UsagePart(logo: logo, text: remainingPercentText(first.percent),
+                                         isLow: windows.contains { $0.percent < 10 },
+                                         reset: stacked ? nil : first.reset, lines: lines)
+        return (part, "\(provider) \(spoken) left")
     }
 
     func statusTitleKey() -> String {
-        if let resetStatusText {
-            return "reset|\(resetStatusText)|\(statusSpinnerFrame.map { String($0 % 12) } ?? "-")|\(preferences.toolbarDisplayStyle.rawValue)"
+        let parts = menuBarUsageParts().map { part, spoken in
+            let lines = part.lines?.map { $0.joined(separator: ",") }.joined(separator: ";") ?? ""
+            let spinner = part.spinnerFrame.map { String($0 % 12) } ?? "-"
+            return "\(part.logo)|\(part.text)|\(part.isLow)|\(part.reset ?? "")|\(lines)|\(spinner)|\(spoken)"
         }
-        return menuBarUsageParts().map { "\($0.part.logo)|\($0.part.text)|\($0.part.isLow)|\($0.part.reset ?? "")|\($0.part.lines?.map { $0.joined(separator: ",") }.joined(separator: ";") ?? "")" }.joined(separator: "||") + "|\(preferences.toolbarDisplayStyle.rawValue)"
+        return parts.joined(separator: "||") + "|\(preferences.toolbarDisplayStyle.rawValue)"
     }
 
     func setResetStatus(_ text: String?) {
         resetStatusText = text
         currentStatusTitleKey = ""
         updateStatusTitle()
-    }
-
-    func toolbarUsagePercent(for account: CodexAccount) -> Int? {
-        switch account.hasFiveHourLimit ? preferences.usageMode : .weekly {
-        case .fiveHour:
-            return account.fiveHourRemaining
-        case .weekly, .both, .off:
-            return account.weeklyRemaining
-        }
     }
 
     func toolbarAccounts() -> [CodexAccount] {
@@ -158,50 +164,51 @@ extension AppDelegate {
 
     @discardableResult
     func beginStatusAnimation(title: String) -> Int {
-        switchAnimationTimer?.invalidate()
         statusAnimationGeneration += 1
-        switchAnimationFrame = 0
         statusAnimationTitle = title
-        updateStatusAnimationTitle()
-        let animationTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.switchAnimationFrame += 1
-            self.updateStatusAnimationTitle()
-        }
-        animationTimer.tolerance = 0.02
-        RunLoop.main.add(animationTimer, forMode: .common)
-        switchAnimationTimer = animationTimer
+        resetStatusText = nil
+        updateStatusAnimationTimer()
         return statusAnimationGeneration
     }
 
-    func updateStatusAnimationTitle() {
-        statusSpinnerFrame = switchAnimationFrame
-        setResetStatus("\(statusAnimationTitle)…")
+    func updateStatusAnimationTimer() {
+        if statusAnimationTitle != nil || pendingClaudeProfile != nil {
+            if switchAnimationTimer == nil {
+                switchAnimationFrame = 0
+                let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    self.switchAnimationFrame = (self.switchAnimationFrame + 1) % 12
+                    self.updateStatusTitle()
+                }
+                timer.tolerance = 0.02
+                RunLoop.main.add(timer, forMode: .common)
+                switchAnimationTimer = timer
+            }
+        } else {
+            switchAnimationTimer?.invalidate()
+            switchAnimationTimer = nil
+        }
+        updateStatusTitle()
     }
 
     func endStatusAnimation(expectedGeneration: Int? = nil) {
         if let expectedGeneration, expectedGeneration != statusAnimationGeneration {
             return
         }
-        switchAnimationTimer?.invalidate()
-        switchAnimationTimer = nil
-        statusSpinnerFrame = nil
-        setResetStatus(nil)
+        statusAnimationTitle = nil
+        resetStatusText = nil
+        updateStatusAnimationTimer()
     }
 
     func watchedLimits() -> [WatchedLimit] {
         var limits: [WatchedLimit] = []
         for (email, snapshot) in directUsageSnapshotsByEmail {
             let name = accounts.first { $0.email == email }.map { preferences.displayLabel(for: $0) } ?? email
-            limits.append(WatchedLimit(key: "codex|\(email)|5h", title: "Codex \(name) 5h", remaining: snapshot.fiveHour.remainingPercent))
-            limits.append(WatchedLimit(key: "codex|\(email)|7d", title: "Codex \(name) 7d", remaining: snapshot.weekly.remainingPercent))
-        }
-        for account in claude.accounts where !account.needsLogin {
-            if account.hasFiveHourLimit, let remaining = account.fiveHourRemaining {
-                limits.append(WatchedLimit(key: "claude|\(account.id)|5h", title: "Claude \(account.title) 5h", remaining: remaining))
+            if snapshot.fiveHourReported {
+                limits.append(WatchedLimit(key: "codex|\(email)|5h", title: "Codex \(name) 5h", remaining: snapshot.fiveHour.remainingPercent))
             }
-            if let remaining = account.weeklyRemaining {
-                limits.append(WatchedLimit(key: "claude|\(account.id)|7d", title: "Claude \(account.title) 7d", remaining: remaining))
+            if snapshot.weeklyReported {
+                limits.append(WatchedLimit(key: "codex|\(email)|7d", title: "Codex \(name) 7d", remaining: snapshot.weekly.remainingPercent))
             }
         }
         return limits

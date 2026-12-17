@@ -6,6 +6,8 @@ This project is a sanitized public version of Graham's local Codex Account Switc
 
 Rules for future work:
 
+- Use official provider CLIs, documented local interfaces, or user-exported data. The app must not call provider APIs directly, including for usage and resets.
+- Before proposing any direct provider API integration, check the current official CLI documentation for the exact operation and the provider's current Terms of Service for the intended authentication, access, and data handling. Record both findings with official links. Use the supported CLI when available. A direct integration requires explicit user approval and clear permission under the provider's terms. Keep it out of the app when either is missing.
 - Do not commit local Codex auth files, account registries, tokens, account IDs, email addresses, or build artifacts.
 - Keep `build/`, `.swiftpm/`, `.build/`, and module caches ignored.
 - The public toolbar account label must remain generic: use the first alphanumeric character from the email address unless the user sets a custom label in the app.
@@ -13,7 +15,7 @@ Rules for future work:
 - The app depends on `codex-auth`; do not vendor or copy private `~/.codex/accounts` data into the repository.
 - Build verification is `./build.sh`.
 - Install verification is `./install.sh`, then confirm the app runs from `/Applications/AI Account Switcher.app` (renamed in this fork; executable and bundle id unchanged).
-- Current app release is v3.0 / build 3000: a full macOS 27 Liquid Glass redesign (AccountPanelView.swift, glass components in PanelComponents.swift, PanelTheme in Models.swift), a performance pass (cached codex-auth path, state-gated panel rebuilds, event-driven relaunch and process waits, ephemeral URLSession), and removal of the retired API mode and hidden legacy menu. It keeps transactional verified switching, rollback, best-account scoring, verified reset-credit redemption, the lifecycle monitor, privacy-safe diagnostics and the non-executing Route B prototype.
+- Current app release is v3.0 / build 3000: a full macOS 27 Liquid Glass redesign (AccountPanelView.swift, glass components in PanelComponents.swift, PanelTheme in Models.swift), a performance pass (cached codex-auth path, state-gated panel rebuilds, event-driven relaunch and process waits), and removal of the retired API mode and hidden legacy menu. It keeps transactional verified switching, rollback, active-account reset-credit redemption, the lifecycle monitor, privacy-safe diagnostics and the non-executing Route B prototype.
 - The GitHub Pages site in docs/ and the README artwork are generated from demo-mode captures (CODEX_ACCOUNT_SWITCHER_DEMO=1, CODEX_ACCOUNT_SWITCHER_DEMO_SCENARIO=two|four, CODEX_ACCOUNT_SWITCHER_APPEARANCE=dark|light).
 
 Potential v2.5 idea:
@@ -25,13 +27,6 @@ Potential v2.5 idea:
 - Keep native Codex as the fallback and default for public, irreversible, account-sensitive, or upload/send tasks such as Traxsource, Kit, Prime, SoundCloud, Bandcamp, invoices, and account switching.
 - Keep all provider keys, local routing files, account emails, and actual auth state out of the public repository.
 - The minimal prototype now implements profile selection only. It stores a public profile ID in `UserDefaults`; provider execution, key entry, and tool enablement remain disabled.
-
-Claude fork notes:
-
-- Claude support is split across `ClaudeModels`, `ClaudeKeychain`, `ClaudeAccountStore`, `ClaudeIdentityClient`, `ClaudeAPI`, `ClaudeCLI` and `ClaudeController`; UI lives in `AccountsPanelView.swift`.
-- Keychain writes mirror Claude Code: `security -i` with hex on stdin when short, argv otherwise, always `-U`. Never delete-then-add the live item.
-- Only replace `claudeAiOauth` in the live item; keep every other key.
-- Never refresh the active profile's token; Claude Code owns it.
 
 ## Build, install, run
 
@@ -59,12 +54,10 @@ Claude fork notes:
 
 ## Providers
 
-- **Codex**: accounts come from `codex-auth list --skip-api --json` (`CodexAuthListJSON`; the table is only a fallback for versions without `--json`, and its columns change between versions). codex-auth must stay local-only in the poll: usage is fetched once by the app, never a second time through codex-auth. Usage from `chatgpt.com/backend-api/wham/usage`, with the token from `~/.codex/auth.json` when that file belongs to the account, else its snapshot; a token past its `exp` is not sent. `syncActiveAuthSnapshot` saves `auth.json` over the active account's snapshot only when `AuthSnapshotSync` confirms it is that account's login. `plan_type` from that response decides the 5h window: a plan type containing `pro` (ChatGPT Pro, Business premium "prolite") has no 5-hour limit and shows weekly only. `codex-auth` labels the prolite seat "Business", so the label is not enough.
-- **Claude**: `api.anthropic.com/api/oauth/usage`. Every plan shows the 5h window, including Team premium seats. Keep the Keychain rules in "Claude fork notes" above.
-- **Claude sign-out rule** (`ClaudeLoginPolicy`, tested): the live token expires after about 8 hours and only Claude Code renews it. An expired or 401-rejected token this app may not refresh is skipped and keeps the last reading with a "waiting" error; "Sign in" is shown only for missing credentials, an `invalid_grant` refresh, or a fresh token that is still rejected.
-- **Claude resets** (`ClaudeResets.swift` pure and tested, `ClaudeResetClaim.swift` network): the usage call adds `?cedar_ember=1&skip_spend=1` and Claude Code's headers (`User-Agent: claude-cli/<version> (external, cli)`, `x-app: cli`, version from the `~/.local/share/claude/versions/<x.y.z>` symlink target); without them the server answers `ineligible_reason: "surface"`. `cedar_ember` lists grants with ids; `juniper_tide` is the once-a-week 5-hour reset. Claim is `POST /api/organizations/{org}/reset_rate_limits` with `{program, grant_id, request_id}` (`{program}` only for `juniper_tide`), never retried automatically; a manual retry after an unknown outcome reuses the same `request_id` (`ClaudeController.resetRequestIDs`) so it cannot spend twice. Usage and claims share the credential snapshot returned by `ClaudeAccountStore.synchronize()`: its owner is verified against the captured token or a matching saved login, never inferred from `.claude.json` alone. The live token is never refreshed, and an inactive one refreshes only when the live owner is known and its refresh token differs. Every claim is refused during a refresh or switch, and switches are refused during a claim.
-- **Cursor** detects the installation locally. Usage opens the [Cursor dashboard](https://cursor.com/dashboard/usage) in the browser. Analytics imports token counts from a local CSV selected by the user. See [Cursor's Terms of Service](https://cursor.com/en-US/terms-of-service).
-- Codex and Claude menu bar options are Off, 5-hour, Weekly and Both (two stacked lines). Preferences are plain `UserDefaults` keys (`usageDisplayMode`, `claudeUsageDisplayMode`, `toastOnReset`, `confettiOnReset`).
+- **Codex** uses `codex-auth list --skip-api --json` for the local account list. Keep list fallbacks local-only. Run third-party `codex-auth` commands in a network-denied `sandbox-exec` profile. Use explicit email queries for switching and removal. Sign in through the official Codex CLI, with a local account-list sync before and after login. Usage and reset credits come from [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio for the verified active ChatGPT account. Missing windows stay unknown. Confirm consumption with the user, verify the active identity on the same App Server session, and reuse the idempotency key when manually retrying an uncertain spend. Manual Refresh, and an automatic read every 15 minutes, read saved accounts’ quota in isolated temporary Codex homes using offline codex-auth exports without refresh tokens. Verify each unique email on the same App Server session. Never switch the shared login for refresh. Keep reset credits active-only.
+- **Claude** uses [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) for `claude auth status` and `claude auth login`. An opt-in [Claude Code status line](https://code.claude.com/docs/en/statusline) locally supplies the 5-hour and weekly windows when the session reports them. Preserve the existing status-line command and cache only numeric quota and timestamps. The Usage and Resets buttons open [Claude Settings > Usage](https://claude.ai/settings/usage). Claude Code manages its own credentials. See [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance).
+- **Cursor** detects the installation locally. Usage opens the [Cursor dashboard](https://cursor.com/dashboard/usage). Analytics imports token counts from a CSV selected by the user. The app does not read Cursor credential stores. See [Cursor's Terms of Service](https://cursor.com/en-US/terms-of-service).
+- The menu bar shows reported Codex limits and the latest connected Claude Code session limits. Both offer Off, 5-hour, Weekly and Both. Usage reminders and reset celebrations use the verified active Codex account.
 
 ## Analytics
 
@@ -95,8 +88,8 @@ Claude fork notes:
 ## Ownership after the refactor
 
 - `main.swift` starts the app. `AppDelegate.swift` owns lifecycle and refresh coordination; `AppDelegate+*.swift` groups the UI workflows by feature.
-- `CodexAuthStore` owns registry/snapshot files, `CodexCommands` owns CLI discovery/execution, `CodexClient` owns HTTP/parsing, and `CodexModels` owns usage/reset rules. Percent fields are remaining values.
+- `CodexCommands` owns CLI discovery and execution. Offline `codex-auth` owns the local registry and snapshots, `CodexClient` owns App Server transport and parsing, and `CodexModels` owns usage/reset rules. Percent fields are remaining values.
 - `AccountPanelState` is the complete render input and rebuild key; callbacks live in `AccountPanelActions`. Feature views consume that state rather than reading preferences themselves.
-- `AppPreferences` owns persisted setting keys and labels. `HTTPClient`, `AuthenticationSupport` and `RefreshPolicy` are shared Foundation infrastructure.
+- `AppPreferences` owns persisted setting keys and labels. `RefreshPolicy` contains shared refresh timing rules.
 - `DesktopApplication` owns the ChatGPT desktop identity used by both the app and lifecycle monitor. Shell bundle identity and signing are in `scripts/app-bundle.sh`.
 - See `docs/untangle-decisions.md` for the refactor's compatibility decisions and validation evidence.

@@ -6,7 +6,7 @@ extension AccountSwitcherPanelView {
     func buildAccountsBody(into body: NSView, theme: PanelTheme) -> CGFloat {
         var y = sectionHeader("Codex", logo: "logo-openai", addLabel: "Add Codex account", add: { [weak self] in self?.actions.performSettingsAction(.addAccount) }, into: body, y: 0, theme: theme)
         y = buildCodexCards(into: body, y: y, theme: theme)
-        y = sectionHeader("Claude", logo: "logo-claude", addLabel: "Add Claude account", add: { [weak self] in self?.actions.claude.signIn(nil) }, into: body, y: y + 6, theme: theme)
+        y = sectionHeader("Claude", logo: "logo-claude", addLabel: "Sign in using Claude Code", add: { [weak self] in self?.actions.claude.signIn(nil) }, into: body, y: y + 6, theme: theme)
         y = buildClaudeCards(into: body, y: y, theme: theme)
         guard state.cursor.isInstalled else { return y }
         y = sectionHeader("Cursor", logo: "logo-cursor", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
@@ -47,38 +47,40 @@ extension AccountSwitcherPanelView {
         return y + 8
     }
 
-    private func codexCard(_ account: CodexAccount, divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
-        let needsLogin = account.needsLogin
-        let snapshot = state.codexUsageByEmail[account.email]
-        let isArmed = state.confirmBeforeSwitching && state.armedSwitchEmail == account.email && !state.isSwitching
+    private func codexCard(_ listedAccount: CodexAccount, divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
+        let snapshot = state.codexUsageByEmail[listedAccount.email]
+        let account = snapshot.map { listedAccount.applying($0) } ?? listedAccount
+        let needsLogin = listedAccount.needsLogin || state.resetCreditsByEmail[account.email]?.needsLogin == true
+        let isArmed = state.confirmBeforeSwitching && state.armedSwitchEmail == account.email && !state.isSwitching && !state.isRedeemingReset
         var trailing: [GlassButton] = []
         if needsLogin {
             trailing = [GlassButton(title: "Sign In…", style: .secondary, theme: theme, height: 24, fontSize: 12) { [weak self] in
                 self?.actions.performSettingsAction(.addAccount)
             }]
         } else if isArmed {
-            trailing = [
-                GlassButton(title: "Cancel", style: .secondary, theme: theme, height: 24, fontSize: 12) { [weak self] in
-                    self?.actions.performSettingsAction(.usageView)
-                },
-                GlassButton(title: "Confirm", style: .primary, theme: theme, height: 24, fontSize: 12) { [weak self] in
-                    self?.actions.switchAccount(account.email)
-                }
-            ]
+            trailing = switchConfirmationButtons(theme: theme) { [weak self] in self?.actions.switchAccount(account.email) }
         }
+        var windows: [(String, Int?, String)] = []
+        if account.hasFiveHourLimit, let remaining = account.fiveHourRemaining {
+            windows.append(("5h", remaining, MenuBarGlyph.relativeReset(snapshot?.fiveHour.resetAt) ?? CodexUsageText.fiveHourReset(from: account.fiveHourUsage)))
+        }
+        if let remaining = account.weeklyRemaining {
+            windows.append(("7d", remaining, MenuBarGlyph.relativeReset(snapshot?.weekly.resetAt) ?? CodexUsageText.weeklyReset(from: account.weeklyUsage)))
+        }
+        let failed = state.failedSavedQuotaEmails.contains(account.email)
+        let unavailable = account.isActive ? state.codexUsageError : (failed ? "Refresh failed" : "Refresh to check quota")
+        let source = failed ? "Cached · Refresh failed" : "Last read"
+        let detail = !account.isActive && snapshot != nil ? "\(account.planLabel) · \(source)" : account.planLabel
         return usageCard(
             UsageCard(
                 title: account.email,
-                detail: account.planLabel,
+                detail: detail,
                 isActive: account.isActive,
                 needsLogin: needsLogin,
-                windows: (account.hasFiveHourLimit ? [
-                    ("5h", account.fiveHourRemaining, snapshot.map { MenuBarGlyph.relativeReset($0.fiveHour.resetAt) ?? "" } ?? CodexUsageText.fiveHourReset(from: account.fiveHourUsage))
-                ] : []) + [
-                    ("7d", account.weeklyRemaining, snapshot.map { MenuBarGlyph.relativeReset($0.weekly.resetAt) ?? "" } ?? CodexUsageText.weeklyReset(from: account.weeklyUsage))
-                ],
-                tooltip: switchPreviewText(for: account),
-                switchAction: account.isActive || needsLogin || isArmed || state.isSwitching ? nil : { [weak self] in self?.actions.switchAccount(account.email) }
+                windows: windows,
+                usageNote: windows.isEmpty ? unavailable : nil,
+                tooltip: account.isActive ? nil : "Switch to \(account.email)",
+                switchAction: account.isActive || needsLogin || isArmed || state.isSwitching || state.isRedeemingReset ? nil : { [weak self] in self?.actions.switchAccount(account.email) }
             ),
             trailing: trailing,
             divider: divider,
@@ -87,20 +89,31 @@ extension AccountSwitcherPanelView {
         )
     }
 
+    func switchConfirmationButtons(theme: PanelTheme, confirm: @escaping () -> Void) -> [GlassButton] {
+        [
+            GlassButton(title: "Cancel", style: .secondary, theme: theme, height: 24) { [weak self] in
+                self?.actions.performSettingsAction(.cancelSwitchConfirmation)
+            },
+            GlassButton(title: "Confirm", style: .primary, theme: theme, height: 24, onPress: confirm)
+        ]
+    }
+
     private struct UsageCard {
         let title: String
         let detail: String
         let isActive: Bool
         let needsLogin: Bool
         let windows: [(String, Int?, String)]
+        let usageNote: String?
         let tooltip: String?
         let switchAction: (() -> Void)?
+        var actionLabel: String? = nil
     }
     private func usageCard(_ card: UsageCard, trailing: [GlassButton], divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
         let headerHeight: CGFloat = 22
         let rowHeight: CGFloat = 18
         let padding: CGFloat = 9
-        let bodyRows = card.needsLogin ? 1 : card.windows.count
+        let bodyRows = card.needsLogin || card.usageNote != nil ? 1 : card.windows.count
         let height = padding + headerHeight + 4 + CGFloat(bodyRows) * rowHeight + padding
         let row = TileView(
             frame: NSRect(x: inset, y: y, width: contentWidth, height: height),
@@ -109,7 +122,7 @@ extension AccountSwitcherPanelView {
             borderWidth: 0,
             cornerRadius: 8,
             hoverFill: card.switchAction == nil ? nil : theme.tileHoverFill,
-            accessibilityLabel: card.switchAction == nil ? nil : "Switch to \(card.title)",
+            accessibilityLabel: card.switchAction == nil ? nil : (card.actionLabel ?? "Switch to \(card.title)"),
             action: card.switchAction
         )
         row.toolTip = card.tooltip
@@ -156,6 +169,11 @@ extension AccountSwitcherPanelView {
             row.place(makeLabel("Session expired · usage unavailable", size: 11, color: theme.secondaryText), x: 6, y: rowY + 2, width: contentWidth - 12)
             return row
         }
+        if let usageNote = card.usageNote {
+            let label = makeLabel(usageNote, size: 11, color: theme.secondaryText)
+            label.toolTip = usageNote
+            row.place(label, x: 6, y: rowY + 2, width: contentWidth - 12)
+        }
         for (label, percent, reset) in card.windows {
             row.addSubview(UsageBarRowView(
                 frame: NSRect(x: 6, y: rowY, width: contentWidth - 12, height: rowHeight),
@@ -200,81 +218,88 @@ extension AccountSwitcherPanelView {
         }
     }
 
-    private func percentText(_ percent: Int?) -> String {
-        guard let percent else { return "--" }
-        return "\(max(0, min(100, percent)))%"
-    }
-
-    private func switchPreviewText(for account: CodexAccount) -> String {
-        "Switch to \(state.label(for: account)) · 5-hour \(percentText(account.fiveHourRemaining)) · weekly \(percentText(account.weeklyRemaining))"
-    }
 
 }
 
 
 extension AccountSwitcherPanelView {
     fileprivate func buildCursorCard(into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
-        let row = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: 36),
-                           fill: .clear, border: .clear, borderWidth: 0, cornerRadius: 8)
-        let label = makeLabel("Cursor", size: 12.5, weight: .medium, color: theme.primaryText)
-        row.place(label, x: 12, y: (36 - label.frame.height) / 2, width: 130)
-        let dashboard = GlassButton(title: "Usage Dashboard", style: .secondary, theme: theme, height: 24, fontSize: 12) { [weak self] in
-            self?.actions.performSettingsAction(.openCursorUsage)
-        }
-        row.place(dashboard, x: contentWidth - 12 - dashboard.frame.width, y: 6)
+        let label = state.cursorDisplayLabel ?? "Cursor"
+        let row = providerUsageRow(title: label, buttonLabel: "Usage Dashboard", action: .openCursorUsage, theme: theme, y: y)
         body.addSubview(row)
         return row.frame.maxY + 8
     }
-}
 
-extension AccountSwitcherPanelView {
-    private func buildClaudeCards(into body: NSView, y startY: CGFloat, theme: PanelTheme) -> CGFloat {
-        var y = startY
-        guard !state.claude.accounts.isEmpty else {
-            let tile = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: 112), fill: theme.tileFill, border: theme.tileBorder)
-            tile.addSubview(MonogramView(frame: NSRect(x: 12, y: 14, width: 32, height: 32), text: "", fill: theme.tint(.orange), textColor: theme.text(.orange), symbol: "sparkle"))
-            tile.place(makeLabel("No Claude accounts", size: 13, weight: .semibold, color: theme.primaryText), x: 52, y: 15, width: contentWidth - 64)
-            tile.place(makeLabel("Sign in once for each Claude account.", size: 11, color: theme.secondaryText), x: 52, y: 33, width: contentWidth - 64)
-            let add = GlassButton(title: "Sign In to Claude…", style: .primary, theme: theme) { [weak self] in
-                self?.actions.claude.signIn(nil)
-            }
-            tile.place(add, x: 12, y: 68)
-            body.addSubview(tile)
-            return tile.frame.maxY + 12
+    private func buildClaudeCards(into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
+        var nextY = y
+        let active = state.claude.activeUsageAccount
+        if let account = state.claude.active {
+            let row = claudeCard(account: account, slot: active, isActive: true, divider: false, y: nextY, theme: theme)
+            body.addSubview(row)
+            nextY = row.frame.maxY
         }
+        for slot in ClaudeUsageImport.Account.allCases where slot != active {
+            let account = state.claude.profiles[slot]
+            guard state.claude.active != nil || account != nil || state.claude.usageByAccount[slot] != nil else { continue }
+            let row = claudeCard(account: account, slot: slot, isActive: false, divider: nextY > y, y: nextY, theme: theme)
+            body.addSubview(row)
+            nextY = row.frame.maxY
+        }
+        if nextY == y {
+            let row = providerUsageRow(title: "No Claude accounts", detail: state.claude.lastError, buttonLabel: "Sign In to Claude…",
+                                       action: .addClaudeAccount, theme: theme, y: y)
+            body.addSubview(row)
+            nextY = row.frame.maxY
+        }
+        return nextY + 8
+    }
 
-        let active = state.claude.active
-        let others = state.claude.accounts.filter { !$0.isActive }
-        for account in (active.map { [$0] } ?? []) + others {
-            var trailing: [GlassButton] = []
-            if account.needsLogin {
-                trailing = [GlassButton(title: "Sign In…", style: .secondary, theme: theme, height: 24, fontSize: 12) { [weak self] in
-                    self?.actions.claude.signIn(account.email)
-                }]
-            }
-            let canSwitch = !account.isActive && !account.needsLogin && !state.claude.isSwitching
-            let card = usageCard(
-                UsageCard(
-                    title: account.title,
-                    detail: "\(account.planLabel) · \(account.email)",
-                    isActive: account.isActive,
-                    needsLogin: account.needsLogin,
-                    windows: (account.hasFiveHourLimit ? [
-                        ("5h", account.fiveHourRemaining, MenuBarGlyph.relativeReset(account.fiveHourResetAt) ?? "")
-                    ] : []) + [
-                        ("7d", account.weeklyRemaining, MenuBarGlyph.relativeReset(account.weeklyResetAt) ?? "")
-                    ],
-                    tooltip: ["\(account.title) · \(account.plan)", account.email, account.usageError].compactMap { $0 }.joined(separator: "\n"),
-                    switchAction: canSwitch ? { [weak self] in self?.actions.claude.switchAccount(account.id) } : nil
-                ),
-                trailing: trailing,
-                divider: y > startY,
-                theme: theme,
-                y: y
-            )
-            body.addSubview(card)
-            y = card.frame.maxY
+    private func claudeCard(account: ClaudeAccountSummary?, slot: ClaudeUsageImport.Account?, isActive: Bool,
+                            divider: Bool, y: CGFloat, theme: PanelTheme) -> NSView {
+        let name = slot?.rawValue.capitalized ?? "Claude Code"
+        let title = account.map { state.label(for: $0) } ?? name
+        let pending = slot != nil && state.claude.pendingProfile == slot
+        let signingIn = pending && state.claude.isSigningIn
+        let action: (() -> Void)? = slot.flatMap { account in
+            guard state.claude.usageAvailable, signingIn || !isActive && state.claude.pendingProfile == nil else { return nil }
+            return { [weak self] in self?.actions.claude.switchProfile(account) }
         }
-        return y + 12
+        let reading = slot.flatMap { state.claude.usageByAccount[$0] }
+        let windows: [(String, Int?, String)] = [("5h", reading?.fiveHour), ("7d", reading?.weekly)].compactMap { label, quota in
+            quota.map { (label, $0.remainingPercent, MenuBarGlyph.relativeReset($0.resetAt) ?? "") }
+        }
+        let profileDetail = [account?.planLabel, account?.email].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let detail = pending ? (state.claude.profileProgressText ?? profileDetail) : profileDetail
+        let tooltip = action.map { _ in signingIn ? "Cancel the pending profile change" : "Select Claude \(name)" }
+        var trailing: [GlassButton] = []
+        if isActive && reading == nil && state.claude.usageAvailable && !state.claude.usageConnected {
+            trailing.append(GlassButton(title: "Connect Usage…", style: .secondary, theme: theme, height: 24, onPressFrom: { [weak self] button in
+                self?.actions.performSettingsAction(.connectClaudeUsage, from: button)
+            }))
+        }
+        return usageCard(
+            UsageCard(title: title, detail: detail, isActive: isActive, needsLogin: false, windows: windows,
+                      usageNote: nil, tooltip: tooltip, switchAction: action,
+                      actionLabel: signingIn ? "Cancel Claude sign-in" : "Switch to Claude \(name)"),
+            trailing: trailing, divider: divider, theme: theme, y: y
+        )
+    }
+
+    func providerUsageRow(title: String, detail: String? = nil, buttonLabel: String,
+                          action: SettingsPanelAction, theme: PanelTheme, y: CGFloat) -> NSView {
+        let row = TileView(frame: NSRect(x: inset, y: y, width: contentWidth, height: detail == nil ? 42 : 54),
+                           fill: theme.tileFill, border: theme.tileBorder)
+        let button = GlassButton(title: buttonLabel, style: .secondary, theme: theme, height: 24, onPressFrom: { [weak self] button in
+            self?.actions.performSettingsAction(action, from: button)
+        })
+        let x = contentWidth - button.frame.width - 12
+        row.place(button, x: x, y: (row.frame.height - button.frame.height) / 2)
+        row.place(makeLabel(title, size: 12.5, weight: .semibold, color: theme.primaryText), x: 12, y: detail == nil ? 13 : 10, width: x - 22)
+        if let detail {
+            let label = makeLabel(detail, size: 11, color: theme.secondaryText)
+            label.toolTip = detail
+            row.place(label, x: 12, y: 30, width: x - 22)
+        }
+        return row
     }
 }

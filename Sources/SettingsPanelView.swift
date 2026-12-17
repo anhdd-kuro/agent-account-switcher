@@ -13,7 +13,7 @@ extension AccountSwitcherPanelView {
     func buildSettingsBody(into body: NSView, theme: PanelTheme) -> CGFloat {
         var y: CGFloat = 0
 
-        y = addSection("Menu bar", rows: [
+        let menuBarRows = [
             segmentedRow("Codex", options: [
                 ("Off", state.usageMode == .off, .usageOff),
                 ("5-hour", state.usageMode == .fiveHour, .usageFiveHour),
@@ -31,18 +31,17 @@ extension AccountSwitcherPanelView {
                 ("Small", state.toolbarDisplayStyle == .compact, .styleCompact)
             ], theme: theme),
             menuBarPreviewRow(theme: theme)
-        ], into: body, y: y, theme: theme)
+        ]
+        y = addSection("Menu bar", rows: menuBarRows, into: body, y: y, theme: theme)
 
         y = addSection("Automation", rows: [
             toggleRow("Follow ChatGPT", detail: "Show only while ChatGPT is open", isOn: state.launchAtLoginEnabled, action: .toggleLaunchAtLogin, theme: theme),
-            toggleRow("Usage reminder", detail: "Alert when Codex or Claude runs low", isOn: state.remindersEnabled, action: .toggleUsageReminder, popup: ("at \(state.reminderThreshold)%", .editUsageReminder), theme: theme),
-            toggleRow("Auto-switch", detail: "Switch Codex and Claude when low", isOn: state.autoSwitchMode != .off, action: .toggleAutoSwitch, popup: (autoSwitchPopupText(), .editAutoSwitch), theme: theme),
-            popupRow("Auto-resume", detail: "Continue the Codex task after a switch", value: autoResumeText(), action: .editAutoResume, theme: theme),
+            toggleRow("Usage reminder", detail: "Alert when the active Codex account runs low", isOn: state.remindersEnabled, action: .toggleUsageReminder, popup: ("at \(state.reminderThreshold)%", .editUsageReminder), theme: theme),
             toggleRow("Reopen on same desktop", detail: "Relaunch Codex on the desktop it was on, not the current one", isOn: state.reopenOnSameDesktop, action: .toggleReopenOnSameDesktop, theme: theme),
             toggleRow("Toast on limit reset", detail: "Show a brief message when a limit resets", isOn: state.toastOnReset, action: .toggleToastOnReset, theme: theme),
             toggleRow("Fireworks on limit reset", detail: "Celebrate when a limit refills after you were near it", isOn: state.confettiOnReset, action: .toggleConfettiOnReset, theme: theme),
             popupRow("Test celebration", detail: "Play the toast and fireworks now", value: "Play", action: .testCelebration, theme: theme),
-            toggleRow("Confirm before switching", detail: "Click once to arm, again to relaunch", isOn: state.confirmBeforeSwitching, action: .toggleConfirmSwitch, theme: theme)
+            toggleRow("Confirm before switching", detail: "Confirm manual Codex switches", isOn: state.confirmBeforeSwitching, action: .toggleConfirmSwitch, theme: theme)
         ], into: body, y: y, theme: theme)
 
         var accountRows = orderedAccounts().map { settingsAccountRow($0, theme: theme) }
@@ -51,11 +50,20 @@ extension AccountSwitcherPanelView {
         y = addSection("Codex accounts", rows: accountRows, into: body, y: y, theme: theme)
 
         var claudeRows = state.claude.accounts.map { settingsClaudeRow($0, theme: theme) }
-        claudeRows.append(navRow("Add Claude Account…", value: "claude auth login", symbol: "plus", tint: .blue, action: .addClaudeAccount, theme: theme))
+        claudeRows.append(navRow("Claude Sign-In…", value: "Claude Code", symbol: "person.crop.circle", tint: .blue, action: .addClaudeAccount, theme: theme))
+        if state.claude.usageAvailable {
+            let connected = state.claude.usageConnected
+            claudeRows.append(popupRow("Local usage", detail: "Read quota from the Claude Code status line",
+                                       value: connected ? "Disconnect…" : "Connect…",
+                                       action: connected ? .disconnectClaudeUsage : .connectClaudeUsage, theme: theme))
+            claudeRows.append(navRow("Terminal profile", value: state.claude.terminalProfileLinked ? "Linked" : "Link…",
+                                     action: .claudeTerminalProfile, theme: theme))
+        }
+        claudeRows.append(navRow("Usage & Resets", value: "Claude", action: .claudeQuotaSettings, theme: theme))
         y = addSection("Claude accounts", rows: claudeRows, into: body, y: y, theme: theme)
-
         if state.cursor.isInstalled {
             y = addSection("Cursor", rows: [
+                cursorLabelRow(theme: theme),
                 navRow("Usage Dashboard", value: "Cursor", action: .openCursorUsage, theme: theme),
                 navRow("Import Usage CSV…", value: "From disk", action: .importCursorUsage, theme: theme)
             ], into: body, y: y, theme: theme)
@@ -70,12 +78,13 @@ extension AccountSwitcherPanelView {
         if !health.cursor.isEmpty {
             healthRows.append(healthRow("Cursor", statuses: health.cursor, theme: theme))
         }
-        healthRows.append(healthRow("App", statuses: [health.notifications, health.update], theme: theme))
+        healthRows.append(healthRow("App", statuses: [health.notifications], theme: theme))
         y = addSection("Health", rows: healthRows, into: body, y: y, theme: theme)
 
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         y = addSection("General", rows: [
-            navRow("Refresh rate", value: "\(state.activeRefreshInterval)s active · \(state.idleRefreshInterval)s idle", action: .editRefresh, theme: theme),
-            updatesRow(theme: theme),
+            navRow("Codex refresh rate", value: "\(state.activeRefreshInterval)s active · \(state.idleRefreshInterval)s idle", action: .editRefresh, theme: theme),
+            navRow("Release Notes", value: version, action: .openReleases, theme: theme),
             navRow("Diagnostics", value: "Privacy-safe report", action: .diagnostics, theme: theme),
             navRow("Route B profiles", value: nil, tag: "Preview", action: .routeBView, theme: theme)
         ], into: body, y: y, theme: theme)
@@ -202,32 +211,36 @@ extension AccountSwitcherPanelView {
     private func settingsClaudeRow(_ account: ClaudeAccountSummary, theme: PanelTheme) -> SettingsRow {
         SettingsRow(height: 42) { [weak self] row, width in
             guard let self else { return }
-            let tone: PanelTheme.Tone = account.needsLogin ? .red : account.isActive ? .green : .neutral
-            row.addSubview(MonogramView(frame: NSRect(x: 12, y: 9, width: 24, height: 24), text: String(account.title.prefix(1)).uppercased(), fill: tone == .neutral ? theme.controlFill : theme.tint(tone), textColor: theme.text(tone)))
+            let displayLabel = self.state.label(for: account)
+            row.addSubview(MonogramView(frame: NSRect(x: 12, y: 9, width: 24, height: 24), text: String(displayLabel.prefix(1)).uppercased(), fill: theme.tint(.green), textColor: theme.text(.green)))
             var rightEdge = width - 8
-            if account.needsLogin {
-                let signIn = GlassButton(title: "Sign In", style: .text(theme.text(.blue)), theme: theme, height: 24) { [weak self] in self?.actions.claude.signIn(account.email) }
-                rightEdge -= signIn.frame.width
-                row.place(signIn, x: rightEdge, y: 9)
-            }
-            if !account.isActive {
-                let remove = GlassButton(title: "Remove", style: .text(theme.text(.red)), theme: theme, height: 24, onPressFrom: { [weak self] button in
-                    self?.actions.claude.remove(account.id, button)
-                })
-                rightEdge -= remove.frame.width + 2
-                row.place(remove, x: rightEdge, y: 9)
-            }
-            let title = makeLabel(account.title, size: 12.5, weight: .medium, color: theme.primaryText)
+            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, accessibilityLabel: "Rename Claude account", onPressFrom: { [weak self] button in
+                self?.actions.claude.editAccountLabel(account.id, button)
+            })
+            rightEdge -= rename.frame.width + 2
+            row.place(rename, x: rightEdge, y: 9)
+            let title = makeLabel(displayLabel, size: 12.5, weight: .medium, color: theme.primaryText)
             let titleWidth = min(title.frame.width, (rightEdge - 52) * 0.45)
             row.place(title, x: 44, y: (42 - title.frame.height) / 2, width: titleWidth)
             let email = makeLabel(account.email, size: 11, color: theme.secondaryText)
             email.toolTip = "\(account.email) · \(account.plan)"
-            row.place(email, x: 44 + titleWidth + 6, y: (42 - email.frame.height) / 2 + 1, width: max(0, rightEdge - 8 - (44 + titleWidth + 6) - (account.isActive ? 14 : 0)))
-            if account.isActive {
-                let dot = DotView(frame: NSRect(x: min(email.frame.maxX + 7, rightEdge - 14), y: 18, width: 7, height: 7), color: theme.color(.green))
-                dot.toolTip = "Active account"
-                row.addSubview(dot)
-            }
+            row.place(email, x: 44 + titleWidth + 6, y: (42 - email.frame.height) / 2 + 1, width: max(0, rightEdge - 8 - (44 + titleWidth + 6) - 14))
+            let dot = DotView(frame: NSRect(x: min(email.frame.maxX + 7, rightEdge - 14), y: 18, width: 7, height: 7), color: theme.color(.green))
+            dot.toolTip = "Active account"
+            row.addSubview(dot)
+        }
+    }
+
+    private func cursorLabelRow(theme: PanelTheme) -> SettingsRow {
+        SettingsRow(height: 42) { [weak self] row, width in
+            guard let self else { return }
+            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, accessibilityLabel: "Rename Cursor display label", onPressFrom: { [weak self] button in
+                self?.actions.editCursorLabel(button)
+            })
+            let x = width - 12 - rename.frame.width
+            row.place(rename, x: x, y: 9)
+            let label = makeLabel(self.state.cursorDisplayLabel ?? "Display label", size: 12.5, weight: .medium, color: theme.primaryText)
+            row.place(label, x: 12, y: (42 - label.frame.height) / 2, width: x - 20)
         }
     }
 
@@ -243,7 +256,7 @@ extension AccountSwitcherPanelView {
                 textX = 44
             }
             var rightEdge = width - 12
-            if action != .editRefresh && action != .diagnostics {
+            if action != .editRefresh && action != .diagnostics && action != .claudeTerminalProfile {
                 let chevron = SymbolIconView(frame: .zero, symbol: "chevron.right", color: theme.tertiaryText, pointSize: 10, weight: .bold)
                 tile.place(chevron, x: rightEdge - 8, y: 14, width: 8, height: 12)
                 rightEdge -= 16
@@ -261,30 +274,6 @@ extension AccountSwitcherPanelView {
                 let valueX = textX + titleLabel.frame.width + 12
                 tile.place(valueLabel, x: valueX, y: (40 - valueLabel.frame.height) / 2, width: max(0, rightEdge - valueX))
             }
-        }
-    }
-
-    private func updatesRow(theme: PanelTheme) -> SettingsRow {
-        SettingsRow(height: 40) { [weak self] row, width in
-            guard let self else { return }
-            let check = GlassButton(title: "Check", style: .popup, theme: theme, height: 22, fontSize: 11.5, accessibilityLabel: "Check for updates", onPressFrom: { [weak self] button in
-                self?.actions.performSettingsAction(.checkUpdates, from: button)
-            })
-            let rightEdge = width - 12 - check.frame.width
-            row.place(check, x: rightEdge, y: 9)
-            let title = makeLabel("Updates", size: 12.5, weight: .medium, color: theme.primaryText)
-            row.place(title, x: 12, y: (40 - title.frame.height) / 2, width: 100)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-            let update = self.state.health.update.value
-            let status: String?
-            switch update {
-            case "Current": status = "up to date"
-            case "Checking": status = "checking…"
-            case "", "Check", "Error", "Unknown": status = nil
-            default: status = "\(update) available"
-            }
-            let value = makeLabel(status.map { "\(version) · \($0)" } ?? version, size: 11, color: theme.secondaryText, alignment: .right, monospacedDigits: true)
-            row.place(value, x: 12 + title.frame.width + 12, y: (40 - value.frame.height) / 2, width: rightEdge - 10 - (12 + title.frame.width + 12))
         }
     }
 
@@ -324,25 +313,6 @@ extension AccountSwitcherPanelView {
                     row.place(time, x: columns.updated, y: y, width: width - columns.updated - 12)
                 }
             }
-        }
-    }
-
-    private func autoSwitchPopupText() -> String {
-        switch state.autoSwitchMode {
-        case .off: return "Off"
-        case .ask: return "Ask at \(state.autoSwitchThreshold)%"
-        case .threshold: return "At \(state.autoSwitchThreshold)%"
-        case .zero: return "Ask at 0%"
-        }
-    }
-
-    private func autoResumeText() -> String {
-        switch state.autoResumeMode {
-        case .off: return "Off"
-        case .ask: return "Ask first"
-        case .idle5: return "Idle 5s"
-        case .idle10: return "Idle 10s"
-        case .always: return "Always"
         }
     }
 

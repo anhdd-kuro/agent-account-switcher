@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 extension AppDelegate {
     func handleSettingsPanelAction(_ action: SettingsPanelAction, from anchor: NSView? = nil) {
@@ -10,6 +11,10 @@ extension AppDelegate {
             claude.refreshIfNeeded(maximumAge: 30)
         case .addClaudeAccount:
             signInToClaude(email: nil)
+        case .openClaudePersonalInTerminal:
+            requestClaudeProfile(.personal, openInTerminal: true)
+        case .openClaudeTeamInTerminal:
+            requestClaudeProfile(.team, openInTerminal: true)
         case .analyticsView:
             clearArmedSwitch()
             accountPanelMode = .analytics
@@ -35,17 +40,17 @@ extension AppDelegate {
         case .usageFiveHour:
             preferences.usageMode = .fiveHour
             refreshUI()
-        case .claudeUsageWeekly:
-            preferences.claudeUsageMode = .weekly
-            refreshUI()
-        case .claudeUsageFiveHour:
-            preferences.claudeUsageMode = .fiveHour
-            refreshUI()
         case .usageBoth:
             preferences.usageMode = .both
             refreshUI()
         case .usageOff:
             preferences.usageMode = .off
+            refreshUI()
+        case .claudeUsageWeekly:
+            preferences.claudeUsageMode = .weekly
+            refreshUI()
+        case .claudeUsageFiveHour:
+            preferences.claudeUsageMode = .fiveHour
             refreshUI()
         case .claudeUsageBoth:
             preferences.claudeUsageMode = .both
@@ -53,12 +58,16 @@ extension AppDelegate {
         case .claudeUsageOff:
             preferences.claudeUsageMode = .off
             refreshUI()
-        case .openCursorUsage:
-            NSWorkspace.shared.open(URL(string: "https://cursor.com/dashboard/usage")!)
-        case .importCursorUsage:
-            chooseCursorUsageCSV()
+        case .connectClaudeUsage:
+            showClaudeUsageSetup(from: anchor, connect: true)
+        case .disconnectClaudeUsage:
+            showClaudeUsageSetup(from: anchor, connect: false)
+        case .claudeQuotaSettings:
+            showClaudeQuotaSettings(from: anchor)
+        case .claudeTerminalProfile:
+            showClaudeTerminalProfile(from: anchor)
         case .testCelebration:
-            Celebration.celebrate([WatchedLimit(key: "test", title: "Claude 5h", remaining: 100)], anchor: statusItem.button?.window?.frame)
+            Celebration.celebrate([WatchedLimit(key: "test", title: "Codex 5h", remaining: 100)], anchor: statusItem.button?.window?.frame)
         case .toggleReopenOnSameDesktop:
             SpaceRestorer.isEnabled.toggle()
             refreshUI()
@@ -80,22 +89,22 @@ extension AppDelegate {
             toggleUsageReminder()
         case .editUsageReminder:
             showUsageReminderEditor(from: anchor)
-        case .toggleAutoSwitch:
-            toggleAutoSwitch()
-        case .editAutoSwitch:
-            showAutoSwitchEditor(from: anchor)
-        case .editAutoResume:
-            showAutoResumeEditor(from: anchor)
         case .toggleConfirmSwitch:
             toggleConfirmBeforeSwitching()
-        case .toggleProtectCodex:
-            toggleProtectFrontmostCodex()
+        case .cancelSwitchConfirmation:
+            clearArmedSwitch()
         case .editRefresh:
             showRefreshSettingsEditor(from: anchor)
         case .forceRefresh:
             refreshNow()
-        case .checkUpdates:
-            checkForUpdates(from: anchor)
+        case .openReleases:
+            NSWorkspace.shared.open(URL(string: "https://github.com/anhdd-kuro/agent-account-switcher/releases")!)
+        case .openClaudeUsage:
+            openClaudeUsage()
+        case .openCursorUsage:
+            NSWorkspace.shared.open(URL(string: "https://cursor.com/dashboard/usage")!)
+        case .importCursorUsage:
+            chooseCursorUsageCSV()
         case .cleanBackups:
             cleanAccountBackups()
         case .diagnostics:
@@ -234,6 +243,34 @@ extension AppDelegate {
         field.placeholderString = preferences.defaultLabel(forEmail: account.email)
     }
 
+    func showClaudeLabelEditor(id: String, from anchor: NSView) {
+        guard let account = claude.accounts.first(where: { $0.id == id }) else { return }
+        showLocalLabelEditor(label: preferences.claudeDisplayLabels[id], defaultLabel: account.title, from: anchor) { [weak self] label in
+            self?.preferences.claudeDisplayLabels[id] = label
+        }
+    }
+
+    func showCursorLabelEditor(from anchor: NSView) {
+        showLocalLabelEditor(label: preferences.cursorDisplayLabel, defaultLabel: "Cursor", from: anchor) { [weak self] label in
+            self?.preferences.cursorDisplayLabel = label
+        }
+    }
+
+    private func showLocalLabelEditor(label: String?, defaultLabel: String, from anchor: NSView, save: @escaping (String?) -> Void) {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 292, height: 24))
+        field.setAccessibilityLabel("Display label")
+        field.placeholderString = defaultLabel
+        field.stringValue = label ?? ""
+        showSettingsPopover(from: anchor, title: "Display label", rows: [field], extra: (title: "Clear", run: { [weak self] in
+            save(nil)
+            self?.dismissSettingsPopover()
+        })) {
+            let label = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            save(label.isEmpty ? nil : String(label.prefix(32)))
+            return nil
+        }
+    }
+
     func showRemoveAccountConfirmation(from anchor: NSView?) {
         guard !accounts.isEmpty else { return }
         let popup = accountPopup(width: 292)
@@ -272,59 +309,6 @@ extension AppDelegate {
         }
     }
 
-    func showAutoSwitchEditor(from anchor: NSView?) {
-        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 202, height: 26), pullsDown: false)
-        addPopupItem(to: modePopup, title: "Off", representedObject: AutoSwitchMode.off.rawValue)
-        addPopupItem(to: modePopup, title: "Ask at threshold", representedObject: AutoSwitchMode.ask.rawValue)
-        addPopupItem(to: modePopup, title: "Switch at threshold", representedObject: AutoSwitchMode.threshold.rawValue)
-        addPopupItem(to: modePopup, title: "Ask at 0%", representedObject: AutoSwitchMode.zero.rawValue)
-        selectPopupItem(modePopup, representedObject: preferences.autoSwitchMode.rawValue)
-
-        let threshold = thresholdField(preferences.autoSwitchThreshold)
-        let protectCheck = NSButton(checkboxWithTitle: "Pause while Codex is frontmost", target: nil, action: nil)
-        protectCheck.state = preferences.protectFrontmostCodex ? .on : .off
-        protectCheck.sizeToFit()
-        let rows = [settingsRow(label: "Mode", control: modePopup), settingsRow(label: "Threshold %", control: threshold), protectCheck]
-        showSettingsPopover(from: anchor, title: "Auto-switch", rows: rows) { [weak self] in
-            guard let self else { return nil }
-            guard let percent = self.thresholdValue(threshold) else { return "Enter a percentage from 1 to 99." }
-            if let raw = modePopup.selectedItem?.representedObject as? String, let mode = AutoSwitchMode(rawValue: raw) {
-                self.preferences.autoSwitchMode = mode
-            }
-            self.preferences.autoSwitchThreshold = percent
-            self.preferences.protectFrontmostCodex = protectCheck.state == .on
-            self.notifiedAutoSwitchPauseKeys.removeAll()
-            if self.preferences.autoSwitchEnabled {
-                self.configureNotifications()
-                self.checkAutoSwitch()
-            }
-            return nil
-        }
-    }
-
-    func showAutoResumeEditor(from anchor: NSView?) {
-        let modePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 202, height: 26), pullsDown: false)
-        addPopupItem(to: modePopup, title: "Off", representedObject: AutoResumeMode.off.rawValue)
-        addPopupItem(to: modePopup, title: "Ask first", representedObject: AutoResumeMode.ask.rawValue)
-        addPopupItem(to: modePopup, title: "Auto after 5s idle", representedObject: AutoResumeMode.idle5.rawValue)
-        addPopupItem(to: modePopup, title: "Auto after 10s idle", representedObject: AutoResumeMode.idle10.rawValue)
-        addPopupItem(to: modePopup, title: "Always auto-resume", representedObject: AutoResumeMode.always.rawValue)
-        selectPopupItem(modePopup, representedObject: preferences.autoResumeMode.rawValue)
-
-        let prompt = NSTextField(frame: NSRect(x: 0, y: 0, width: 202, height: 24))
-        prompt.stringValue = preferences.autoResumePrompt
-        let rows = [settingsRow(label: "Mode", control: modePopup), settingsRow(label: "Prompt", control: prompt)]
-        showSettingsPopover(from: anchor, title: "Auto-resume", rows: rows) { [weak self] in
-            guard let self else { return nil }
-            if let raw = modePopup.selectedItem?.representedObject as? String, let mode = AutoResumeMode(rawValue: raw) {
-                self.preferences.autoResumeMode = mode
-            }
-            self.preferences.autoResumePrompt = prompt.stringValue
-            if self.preferences.autoResumeMode != .off { self.configureNotifications() }
-            return nil
-        }
-    }
-
     func showRefreshSettingsEditor(from anchor: NSView?) {
         let active = refreshIntervalPopup(width: 120, values: [5, 15, 30, 60], selected: preferences.activeRefreshInterval)
         let idle = refreshIntervalPopup(width: 120, values: [15, 30, 60], selected: preferences.idleRefreshInterval)
@@ -351,27 +335,14 @@ extension AppDelegate {
     }
 
     @objc func addAccountBrowser() {
+        guard !demoMode else { return }
         guard !isRedeemingReset else { return }
         runAccountMaintenance(title: "Adding account", args: ["login"], restartAfterSuccess: true)
     }
 
     @objc func addAccountDeviceCode() {
-        let path = commands.codexAuthPath() ?? "codex-auth"
-        guard let restartPath = Bundle.main.executableURL?.path else { return }
-        let setupCommand = commands.shellEnvironmentSetupCommand()
-        let script = """
-        tell application "Terminal"
-          activate
-          do script "\(setupCommand); \(CodexCommands.shellEscaped(path)) login --device-auth && \(CodexCommands.shellEscaped(restartPath)) --restart-desktop; echo; echo 'Codex account login finished and Codex App was relaunched. You can close this window.'"
-        end tell
-        """
-        let result = commands.run("/usr/bin/osascript", ["-e", script])
-        if result.status != 0 {
-            showAlert(title: "Device-code login failed", message: result.output)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.refreshAccounts(force: true)
-        }
+        guard !demoMode else { return }
+        runAccountMaintenance(title: "Adding account", args: ["login", "--device-auth"], restartAfterSuccess: true)
     }
 
     @objc func toggleUsageReminder() {
@@ -385,23 +356,9 @@ extension AppDelegate {
         refreshUI()
     }
 
-    @objc func toggleAutoSwitch() {
-        preferences.autoSwitchEnabled.toggle()
-        if preferences.autoSwitchEnabled {
-            configureNotifications()
-            checkAutoSwitch()
-        }
-        refreshUI()
-    }
-
     @objc func toggleConfirmBeforeSwitching() {
         preferences.confirmBeforeSwitching.toggle()
         clearArmedSwitch()
-        refreshUI()
-    }
-
-    @objc func toggleProtectFrontmostCodex() {
-        preferences.protectFrontmostCodex.toggle()
         refreshUI()
     }
 
@@ -417,16 +374,7 @@ extension AppDelegate {
                 return nil
             }
         }
-        if let active = accounts.first(where: { $0.isActive }) {
-            sendUsageReminder(account: active, metric: "5hr", percent: active.fiveHourRemaining ?? preferences.reminderThreshold, completion: completion)
-        } else {
-            sendNotification(
-                title: "Codex usage reminder",
-                subtitle: "No active account",
-                body: "Open the switcher after adding a Codex account.",
-                completion: completion
-            )
-        }
+        sendNotification(title: "Usage reminder", subtitle: "Test notification", body: "AI Account Switcher can send reminders.", completion: completion)
     }
 
     @objc func cleanAccountBackups() {

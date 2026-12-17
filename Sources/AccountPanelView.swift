@@ -185,7 +185,7 @@ final class AccountSwitcherPanelView: NSView {
             if let lastError = state.lastError, !lastError.isEmpty, state.activeAccount == nil {
                 return (lastError, true)
             }
-            if state.isSwitching || state.claude.isSwitching {
+            if state.isSwitching {
                 return ("Switching accounts…", false)
             }
             return (state.lastUpdatedText == "refreshing..." ? "Refreshing…" : "Updated \(state.lastUpdatedText)", state.lastUpdatedText.hasPrefix("stale"))
@@ -238,12 +238,20 @@ final class AccountSwitcherPanelView: NSView {
         }
         add("Add Account…", .addAccount)
         add("Device Login…", .addDeviceAccount)
-        add("Rename Accounts…", .editLabels)
+        add("Rename Codex Accounts…", .editLabels)
         menu.addItem(.separator())
-        add("Add Claude Account…", .addClaudeAccount)
+        add("Claude Sign-In…", .addClaudeAccount)
+        if state.claude.usageAvailable, state.claude.pendingProfile == nil {
+            add("Open Claude Personal in Terminal", .openClaudePersonalInTerminal)
+            add("Open Claude Team in Terminal", .openClaudeTeamInTerminal)
+        }
+        add("Claude Usage", .openClaudeUsage)
+        if state.mode == .analytics {
+            add("Import Cursor Usage CSV…", .importCursorUsage)
+        }
         menu.addItem(.separator())
         add("Refresh Rate…", .editRefresh)
-        add("Check for Updates…", .checkUpdates)
+        add("Release Notes", .openReleases)
         add("Diagnostics…", .diagnostics)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Account Switcher", action: #selector(quitPressed), keyEquivalent: "q")
@@ -278,19 +286,11 @@ final class AccountSwitcherPanelView: NSView {
             self?.actions.close()
         }
         quit.toolTip = "Quit Account Switcher"
-        var rightEdge = Self.panelWidth - 12 - quit.frame.width
+        let rightEdge = Self.panelWidth - 12 - quit.frame.width
         view.place(quit, x: rightEdge, y: 10)
 
         switch state.mode {
         case .usage:
-            let autoTitle = state.autoSwitchMode == .off ? "Auto-switch off" : autoSwitchFooterText()
-            let auto = GlassButton(title: autoTitle, style: .text(theme.secondaryText), theme: theme, height: 22, fontSize: 11, onPressFrom: { [weak self] button in
-                self?.actions.performSettingsAction(.editAutoSwitch, from: button)
-            })
-            auto.toolTip = "Change automatic switching"
-            rightEdge -= auto.frame.width + 6
-            view.place(auto, x: rightEdge, y: 13)
-
             let summary = resetCreditsSummaryState()
             if summary.knownTotal > 0 {
                 let text = summary.knownTotal == 1 ? "1 reset available" : "\(summary.knownTotal) resets available"
@@ -312,15 +312,6 @@ final class AccountSwitcherPanelView: NSView {
             view.place(makeLabel("Profile selection only · execution disabled", size: 11, color: theme.tertiaryText), x: 16, y: 17, width: rightEdge - 24)
         }
         return height
-    }
-
-    private func autoSwitchFooterText() -> String {
-        switch state.autoSwitchMode {
-        case .off: return "Auto-switch off"
-        case .ask: return "Auto-switch asks at \(state.autoSwitchThreshold)%"
-        case .threshold: return "Auto-switch at \(state.autoSwitchThreshold)%"
-        case .zero: return "Auto-switch asks at 0%"
-        }
     }
 
     private func buildAnalyticsBody(into body: NSView, theme: PanelTheme) -> CGFloat {
