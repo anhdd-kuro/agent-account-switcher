@@ -70,6 +70,33 @@ struct ProviderTests {
                 preconditionFailure("Quota must match the saved profile.")
             }
         }
+
+        // Personal can share a large transcript directory through a symlink.
+        let history = root.appendingPathComponent("shared history", isDirectory: true)
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
+        try Data("fixture".utf8).write(to: history.appendingPathComponent("session.jsonl"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("projects"), withDestinationURL: history)
+        let personalCLI = #"""
+        #!/bin/sh
+        history="$CLAUDE_CONFIG_DIR/projects"
+        case "$1" in
+            auth)
+                /bin/cat "$history/session.jsonl" >/dev/null || exit 1
+                printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","email":"example@example.com","orgId":"demo","subscriptionType":"max"}'
+                ;;
+            -p)
+                [ "$2" = "--safe-mode" ] || exit 1
+                # Fail immediately if /usage could scan history and time out.
+                if /bin/ls "$history/" >/dev/null || /bin/cat "$history/session.jsonl" >/dev/null; then exit 1; fi
+                printf '%s\n' '{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"weekly_all","percent":1},{"kind":"weekly_scoped","percent":0}]}}}'
+                ;;
+            *) exit 1 ;;
+        esac
+        """#
+        try Data(personalCLI.utf8).write(to: cli)
+        let personal = try ClaudeCLI.readQuota(using: cli.path, account: .personal, directory: root,
+                                               expectedIdentity: "example@example.com:demo").get()
+        precondition(personal.fiveHour == nil && personal.weekly?.remainingPercent == 99)
     }
 
     private static func testClaudeTerminalProfile() throws {

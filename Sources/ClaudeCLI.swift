@@ -85,8 +85,15 @@ enum ClaudeCLI {
         guard let before = identity(), expectedIdentity == nil || expectedIdentity == before else {
             return .failure(.message("Sign in to the saved profile to refresh its quota."))
         }
-        let result = ProcessRunner.run(executable, [
-            "-p", "--safe-mode", "--no-session-persistence", "--output-format", "stream-json",
+        // /usage also scans local transcripts for activity stats. Keep that scan
+        // out of quota refreshes, including when profiles share a projects symlink.
+        let projects = directory.appendingPathComponent("projects", isDirectory: true).resolvingSymlinksInPath()
+        // The sandbox matches the filesystem path (e.g. /private/var, not /var).
+        let canonicalPath = try? projects.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+        let quotaProfile = #"(version 1) (allow default) (deny file-read-data (subpath (param "PROJECTS")))"#
+        let result = ProcessRunner.run("/usr/bin/sandbox-exec", [
+            "-D", "PROJECTS=\(canonicalPath ?? projects.path)", "-p", quotaProfile,
+            executable, "-p", "--safe-mode", "--no-session-persistence", "--output-format", "stream-json",
             "--verbose", "--tools", "", "--strict-mcp-config", "--", "/usage"
         ], environment: environment, workingDirectory: FileManager.default.temporaryDirectory,
            includeStandardError: false, timeout: 20)
