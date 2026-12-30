@@ -194,9 +194,9 @@ final class AppPreferences {
         return "A"
     }
 
-    /// The menu bar has room for four characters; a longer alias shows its first one.
+    /// The menu bar shows one character; the full alias appears in the panel.
     func shortLabel(_ alias: String) -> String {
-        alias.count <= 4 ? alias.uppercased() : defaultLabel(forEmail: alias)
+        defaultLabel(forEmail: alias)
     }
 
     func compactEmail(_ email: String, maximumLength: Int = 18) -> String {

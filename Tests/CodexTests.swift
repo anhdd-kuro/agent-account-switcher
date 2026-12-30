@@ -454,7 +454,7 @@ struct CodexTests {
         expect(preferences.remindersEnabled && preferences.reminderThreshold == 10, "reminder defaults preserved")
         preferences.setCustomLabel("Demo", forEmail: "one@example.com")
         expect(preferences.accountLabels()["one@example.com"] == "Demo", "custom labels persist")
-        expect(preferences.shortLabel("Demo") == "DEMO" && preferences.shortLabel("Personal") == "P", "a long alias shortens to its first character")
+        expect(preferences.shortLabel("Demo") == "D" && preferences.shortLabel("personal") == "P", "an alias shortens to its first character")
         preferences.clearCustomLabel(forEmail: "one@example.com")
         expect(preferences.accountLabels().isEmpty, "label removal invalidates cache")
         expect(preferences.defaultLabel(forEmail: "+one@example.com") == "O", "public label is first alphanumeric character")
