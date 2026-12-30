@@ -21,7 +21,7 @@ final class AccountSwitcherPanelView: NSView {
     init(state: AccountPanelState, actions: AccountPanelActions) {
         self.state = state
         self.actions = actions
-        super.init(frame: NSRect(origin: .zero, size: Self.preferredSize(mode: state.mode, accountCount: state.accounts.count + state.claude.accounts.count)))
+        super.init(frame: NSRect(origin: .zero, size: Self.preferredSize(mode: state.mode, accountCount: state.accounts.count + state.claude.accounts.count + state.claude.folders.count)))
         wantsLayer = true
         build()
     }
@@ -247,7 +247,7 @@ final class AccountSwitcherPanelView: NSView {
         }
         add("Claude Usage", .openClaudeUsage)
         if state.mode == .analytics {
-            add("Import Cursor Usage CSV…", .importCursorUsage)
+            add("Import Grok Build Usage CSV…", .importCursorUsage)
         }
         menu.addItem(.separator())
         add("Refresh Rate…", .editRefresh)

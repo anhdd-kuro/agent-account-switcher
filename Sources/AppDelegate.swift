@@ -99,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     var isCheckingClaudeProfile = false
     let cursor = CursorUsageController()
+    let openCode = OpenCodeUsageController()
+    var codexFolderReadings: [URL: CodexFolderReading] = [:]
+    var claudeFolderReadings: [URL: ClaudeFolderAccount] = [:]
     var cursorTimer: Timer?
     let analytics = AnalyticsController()
     var analyticsTimer: Timer?
@@ -170,7 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             analytics.onChange = { [weak self] in self?.refreshAccountPanelContentIfVisible() }
             cursor.onChange = { [weak self] in self?.refreshUI() }
             cursor.refresh()
-            cursorTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.cursor.refresh() }
+            openCode.onChange = { [weak self] in self?.refreshUI() }
+            openCode.refresh()
+            cursorTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+                self?.cursor.refresh()
+                self?.openCode.refresh()
+            }
             analytics.refresh()
             analyticsTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.analytics.refresh() }
         }
@@ -272,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         pendingSavedQuotaRefresh = false
         if refreshSaved { lastSavedQuotaRefreshAt = Date() }
         let operationGeneration = accountOperationGeneration
+        let folders = configFolders(.codex)
         lastRefreshStartedAt = Date()
         let shouldRefreshStatus = !isRefreshingResetCredits && RefreshPolicy.shouldRefresh(
             lastRefresh: lastDirectUsageRefreshAt,
@@ -287,8 +296,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Task {
                 let status = completedResult.status == 0 && shouldRefreshStatus
                     ? await self.codex.fetchStatus(for: parsed) : nil
+                let folderResults = refreshSaved ? self.codex.folderUsage(folders) : [:]
+                // A folder's own sign-in stays current; the saved export is only for accounts without one.
+                let folderEmails = Set(folderResults.values.compactMap { result -> String? in
+                    if case .success(let reading) = result, reading.usage != nil { return reading.email.lowercased() }
+                    return nil
+                })
                 let saved = refreshSaved && completedResult.status == 0
-                    ? self.codex.savedUsage(listing: completedResult.output, export: self.commands.exportLogins) : nil
+                    ? self.codex.savedUsage(listing: completedResult.output, skipping: folderEmails, export: self.commands.exportLogins) : nil
                 await MainActor.run {
                     self.isRefreshing = false
                     if shouldRefreshStatus { self.isRefreshingResetCredits = false }
@@ -308,13 +323,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                         newAccounts = []
                         newError = completedResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
+                    let failedFolderEmails = self.storeCodexFolderResults(folderResults)
+                    let folderReadings = folders.compactMap { folder in self.codexFolderReadings[folder].map { (folder: folder, reading: $0) } }
+                    newAccounts += CodexFolderReading.unlisted(folderReadings, in: newAccounts)
+                    let folderUsage = Dictionary(folderReadings.compactMap { entry in
+                        folderEmails.contains(entry.reading.email.lowercased()) ? entry.reading.usage.map { (entry.reading.email.lowercased(), $0) } : nil
+                    }, uniquingKeysWith: { first, _ in first })
                     let activeEmails = Set(newAccounts.filter(\.isActive).map(\.email))
-                    if let saved {
+                    if refreshSaved, completedResult.status == 0 || !folderResults.isEmpty {
                         self.failedSavedQuotaEmails = []
                         for account in newAccounts where !account.isActive {
-                            if let usage = saved[account.email] {
+                            if let usage = folderUsage[account.email.lowercased()] ?? saved?[account.email] {
                                 self.codexUsageCache.recordVerified(usage, for: account)
-                            } else {
+                            } else if account.configFolder == nil || failedFolderEmails.contains(account.email.lowercased()) {
                                 self.failedSavedQuotaEmails.insert(account.email)
                             }
                         }
@@ -368,6 +389,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// Keeps the last reading of a folder that failed, and forgets one that signed out.
+    private func storeCodexFolderResults(_ results: [URL: CodexFolderResult]) -> Set<String> {
+        var failed = Set<String>()
+        for (folder, result) in results {
+            switch result {
+            case .success(let reading):
+                codexFolderReadings[folder] = reading
+                if reading.usage == nil { failed.insert(reading.email.lowercased()) }
+            case .signedOut: codexFolderReadings[folder] = nil
+            case .failure: if let previous = codexFolderReadings[folder] { failed.insert(previous.email.lowercased()) }
+            }
+        }
+        return failed
+    }
+
     func refreshUI() {
         celebrateLimitResets()
         updateStatusTitle()
@@ -408,7 +444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         claude.refresh()
         refreshClaudeUsage()
         if accountPanelMode != .resets { refreshClaudeQuotas(force: true) }
-        if !demoMode { cursor.refresh() }
+        if !demoMode {
+            cursor.refresh()
+            openCode.refresh()
+        }
     }
 
     var demoScenario: String? {

@@ -123,12 +123,52 @@ final class AppPreferences {
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
-    func showsClaudeQuotaInMenuBar(_ account: ClaudeUsageImport.Account, active: ClaudeUsageImport.Account?) -> Bool {
-        defaults.object(forKey: "claudeMenuBarQuota.\(account.rawValue)") as? Bool ?? (account == active)
+    func showsClaudeQuotaInMenuBar(_ account: ClaudeUsageImport.Account, isKnown: Bool) -> Bool {
+        defaults.object(forKey: "claudeMenuBarQuota.\(account.rawValue)") as? Bool ?? isKnown
     }
 
     func setClaudeQuotaInMenuBar(_ shows: Bool, for account: ClaudeUsageImport.Account) {
         defaults.set(shows, forKey: "claudeMenuBarQuota.\(account.rawValue)")
+    }
+
+    func showsCodexQuotaInMenuBar(_ email: String) -> Bool {
+        !hiddenCodexMenuBarEmails.contains(email.lowercased())
+    }
+
+    func setCodexQuotaInMenuBar(_ shows: Bool, for email: String) {
+        var hidden = hiddenCodexMenuBarEmails
+        if shows { hidden.remove(email.lowercased()) } else { hidden.insert(email.lowercased()) }
+        defaults.set(hidden.sorted(), forKey: "codexMenuBarHiddenAccounts")
+    }
+
+    private var hiddenCodexMenuBarEmails: Set<String> {
+        Set(defaults.stringArray(forKey: "codexMenuBarHiddenAccounts") ?? [])
+    }
+
+    func showsClaudeFolderInMenuBar(_ id: String) -> Bool { !hiddenClaudeFolderIDs.contains(id) }
+
+    func setClaudeFolderInMenuBar(_ shows: Bool, for id: String) {
+        var hidden = hiddenClaudeFolderIDs
+        if shows { hidden.remove(id) } else { hidden.insert(id) }
+        defaults.set(hidden.sorted(), forKey: "claudeMenuBarHiddenFolderAccounts")
+    }
+
+    private var hiddenClaudeFolderIDs: Set<String> {
+        Set(defaults.stringArray(forKey: "claudeMenuBarHiddenFolderAccounts") ?? [])
+    }
+
+    var showsOpenCodeInMenuBar: Bool {
+        get { defaults.bool(forKey: "openCodeMenuBarQuota") }
+        set { defaults.set(newValue, forKey: "openCodeMenuBarQuota") }
+    }
+
+    /// Folders the user added; the usual names are found without being saved.
+    func configFolders(_ provider: ConfigFolders.Provider) -> [URL] {
+        (defaults.stringArray(forKey: "configFolders.\(provider.rawValue)") ?? []).compactMap { ConfigFolders.expand($0) }
+    }
+
+    func setConfigFolders(_ folders: [URL], for provider: ConfigFolders.Provider) {
+        defaults.set(folders.map(\.path), forKey: "configFolders.\(provider.rawValue)")
     }
 
     var toolbarDisplayStyle: ToolbarDisplayStyle {
@@ -144,7 +184,7 @@ final class AppPreferences {
     }
 
     func displayLabel(for account: CodexAccount) -> String {
-        limitedLabel(customLabel(forEmail: account.email) ?? defaultLabel(forEmail: account.email))
+        customLabel(forEmail: account.email) ?? defaultLabel(forEmail: account.email)
     }
 
     func defaultLabel(forEmail email: String) -> String {
@@ -154,8 +194,9 @@ final class AppPreferences {
         return "A"
     }
 
-    func limitedLabel(_ label: String) -> String {
-        String(label.prefix(4))
+    /// The menu bar has room for four characters; a longer alias shows its first one.
+    func shortLabel(_ alias: String) -> String {
+        alias.count <= 4 ? alias.uppercased() : defaultLabel(forEmail: alias)
     }
 
     func compactEmail(_ email: String, maximumLength: Int = 18) -> String {

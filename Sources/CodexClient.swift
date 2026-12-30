@@ -87,12 +87,32 @@ final class CodexClient {
         }
     }
 
+    /// Each folder is its own Codex home, so the official CLI manages that sign-in as usual.
+    func folderUsage(_ folders: [URL]) -> [URL: CodexFolderResult] {
+        var results: [URL: CodexFolderResult] = [:]
+        for folder in folders {
+            do {
+                let server = try connect(codexHome: folder)
+                let identity = try server.identity()
+                let result = try server.request("account/rateLimits/read")
+                guard case .success(let usage) = Self.parseStatus(result, planType: identity.planType).usage else {
+                    results[folder] = .success(CodexFolderReading(email: identity.email, planType: identity.planType, usage: nil))
+                    continue
+                }
+                results[folder] = .success(CodexFolderReading(email: identity.email, planType: usage.planType ?? identity.planType, usage: usage))
+            } catch {
+                results[folder] = (error as? CodexAppServerError) == .loginRequired ? .signedOut : .failure
+            }
+        }
+        return results
+    }
+
     // Manual Refresh and the slower automatic saved-account read supply a listing.
     // Never switch the shared login, refresh its credentials, or publish inactive reset credits.
-    func savedUsage(listing: String, export: (URL) -> Bool) -> [String: DirectUsageSnapshot] {
+    func savedUsage(listing: String, skipping known: Set<String> = [], export: (URL) -> Bool) -> [String: DirectUsageSnapshot] {
         guard let rows = CodexAuthListJSON.parse(listing) else { return [:] }
         let grouped = Dictionary(grouping: rows) { $0.email.lowercased() }
-        let candidates = rows.filter { !$0.isActive && grouped[$0.email.lowercased()]?.count == 1 && $0.accountKey?.isEmpty == false }
+        let candidates = rows.filter { !$0.isActive && grouped[$0.email.lowercased()]?.count == 1 && $0.accountKey?.isEmpty == false && !known.contains($0.email.lowercased()) }
         guard !candidates.isEmpty else { return [:] }
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("codex-quota-" + UUID().uuidString)
@@ -224,11 +244,12 @@ final class CodexClient {
         defaults.removeObject(forKey: attempt.defaultsKey)
     }
 
-    private func connect(home: URL? = nil) throws -> CodexAppServerSession {
+    private func connect(home: URL? = nil, codexHome: URL? = nil) throws -> CodexAppServerSession {
         guard let path = executable ?? commands.codexCLIPath() else {
             throw CodexAppServerError.unavailable
         }
         var environment = commands.appServerEnvironment()
+        if let codexHome { environment["CODEX_HOME"] = codexHome.path }
         if let home {
             environment["CODEX_HOME"] = home.path
             environment["HOME"] = home.path
@@ -401,15 +422,20 @@ private final class CodexAppServerSession {
     }
 
     func verify(email: String) throws -> String? {
+        let account = try identity()
+        guard account.email.caseInsensitiveCompare(email) == .orderedSame else { throw CodexAppServerError.accountMismatch }
+        return account.planType
+    }
+
+    func identity() throws -> (email: String, planType: String?) {
         let status = try request("account/read", params: ["refreshToken": false])
         if status["account"] is NSNull { throw CodexAppServerError.loginRequired }
         guard let account = status["account"] as? [String: Any],
               account["type"] as? String == "chatgpt",
-              let reported = account["email"] as? String,
-              reported.caseInsensitiveCompare(email) == .orderedSame else {
+              let email = account["email"] as? String, !email.isEmpty else {
             throw CodexAppServerError.accountMismatch
         }
-        return account["planType"] as? String
+        return (email, account["planType"] as? String)
     }
 
     func request(_ method: String, params: [String: Any]? = nil) throws -> [String: Any] {

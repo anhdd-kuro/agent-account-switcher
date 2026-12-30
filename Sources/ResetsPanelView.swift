@@ -12,7 +12,7 @@ extension AccountSwitcherPanelView {
         if !state.accounts.isEmpty {
             body.place(makeLabel("Codex", size: 11, weight: .semibold, color: theme.secondaryText), x: inset + 4, y: y, width: 200)
             y += 20
-            for account in orderedAccounts() {
+            for account in orderedAccounts() where account.configFolder == nil {
                 let group = resetAccountGroup(account, theme: theme, y: y)
                 body.addSubview(group)
                 y = group.frame.maxY + 10

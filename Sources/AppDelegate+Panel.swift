@@ -134,6 +134,7 @@ extension AppDelegate {
             toolbarDisplayStyle: preferences.toolbarDisplayStyle,
             activeRefreshInterval: preferences.activeRefreshInterval, idleRefreshInterval: preferences.idleRefreshInterval,
             accountLabels: Dictionary(uniqueKeysWithValues: accounts.map { ($0.email, toolbarLabel(for: $0)) }),
+            codexAliases: preferences.accountLabels(),
             claudeDisplayLabels: preferences.claudeDisplayLabels, cursorDisplayLabel: preferences.cursorDisplayLabel,
             claude: ClaudePanelState(accounts: claude.accounts, lastError: claude.lastError, updatedText: claude.updatedText,
                                      usageByAccount: Dictionary(uniqueKeysWithValues: ClaudeUsageImport.Account.allCases.compactMap { account in
@@ -144,10 +145,17 @@ extension AppDelegate {
                                      isSigningIn: pendingClaudeProfile?.loginDeadline != nil,
                                      profiles: Dictionary(uniqueKeysWithValues: ClaudeUsageImport.Account.allCases.compactMap { account in
                                          preferences.savedClaudeProfile(for: account).map { (account, $0) }
-                                     }), terminalProfileLinked: preferences.claudeTerminalProfileEnabled),
+                                     }), terminalProfileLinked: preferences.claudeTerminalProfileEnabled,
+                                     folders: claudeFolderAccounts.map { ClaudeFolderAccount(account: $0.account, usage: $0.currentUsage()) },
+                                     menuBarFolderIDs: Set(claudeFolderAccounts.map(\.account.id).filter(preferences.showsClaudeFolderInMenuBar))),
             codexUsageByEmail: codexUsageCache.snapshots(for: demoMode ? [] : accounts)
                 .merging(directUsageSnapshotsByEmail) { _, live in live },
             cursor: cursor.state,
+            openCode: OpenCodeUsageState(isInstalled: openCode.state.isInstalled, usage: openCode.state.usage?.current(), error: openCode.state.error),
+            showsOpenCodeInMenuBar: preferences.showsOpenCodeInMenuBar,
+            configFolderCounts: Dictionary(uniqueKeysWithValues: ConfigFolders.Provider.allCases.map { ($0, configFolders($0).count) }),
+            menuBarCodexEmails: Set(menuBarCodexAccounts().map(\.email)),
+            menuBarClaudeAccounts: Set(ClaudeUsageImport.Account.allCases.filter(showsClaudeInMenuBar)),
             menuBarPreview: menuBarUsageParts(showProgress: false).map(\.part),
             analytics: AnalyticsPanelState(snapshot: analytics.snapshot, status: analytics.status, period: analytics.period),
             toastOnReset: Celebration.toastEnabled, confettiOnReset: Celebration.confettiEnabled,
@@ -161,6 +169,14 @@ extension AppDelegate {
             refresh: { [weak self] in self?.refreshNow() },
             editAccountLabel: { [weak self] in self?.showAccountLabelEditor(email: $0, from: $1) },
             editCursorLabel: { [weak self] in self?.showCursorLabelEditor(from: $0) },
+            setCodexInMenuBar: { [weak self] in
+                self?.preferences.setCodexQuotaInMenuBar($1, for: $0)
+                self?.refreshUI()
+            },
+            setOpenCodeInMenuBar: { [weak self] in
+                self?.preferences.showsOpenCodeInMenuBar = $0
+                self?.refreshUI()
+            },
             showResetCredits: { [weak self] in self?.showResetCreditsPanel() },
             redeemResetCredit: { [weak self] in self?.redeemResetCreditFromPanel(email: $0, creditID: $1) },
             selectRouteBProfile: { [weak self] in self?.selectRouteBProfile($0) },
@@ -170,7 +186,15 @@ extension AppDelegate {
             claude: ClaudePanelActions(
                 signIn: { [weak self] in self?.signInToClaude(email: $0) },
                 editAccountLabel: { [weak self] in self?.showClaudeLabelEditor(id: $0, from: $1) },
-                switchProfile: { [weak self] in self?.requestClaudeProfile($0) }
+                switchProfile: { [weak self] in self?.requestClaudeProfile($0) },
+                setInMenuBar: { [weak self] in
+                    self?.preferences.setClaudeQuotaInMenuBar($1, for: $0)
+                    self?.refreshUI()
+                },
+                setFolderInMenuBar: { [weak self] in
+                    self?.preferences.setClaudeFolderInMenuBar($1, for: $0)
+                    self?.refreshUI()
+                }
             ),
             analytics: AnalyticsPanelActions(selectPeriod: { [weak self] in self?.analytics.select($0) },
                                             refresh: { [weak self] in self?.analytics.refresh() })
@@ -295,7 +319,7 @@ extension AppDelegate {
                              detail: claude.lastError, updatedAt: claude.lastUpdatedAt),
                 claudeUsageStatus
             ],
-            cursor: cursor.state.isInstalled ? [HealthStatus(title: "Usage", value: "On Cursor", tone: .neutral)] : [],
+            cursor: cursor.state.isInstalled ? [HealthStatus(title: "Usage", value: "On Grok Build", tone: .neutral)] : [],
             notifications: HealthStatus(title: "Notifications", value: notificationHealthTitle, tone: notificationHealthTone)
         )
     }

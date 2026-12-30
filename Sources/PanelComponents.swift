@@ -742,6 +742,8 @@ enum MenuBarGlyph {
         var reset: String? = nil
         var lines: [[String]]? = nil
         var spinnerFrame: Int? = nil
+        /// Tells accounts of the same provider apart when more than one is shown.
+        var account: String? = nil
     }
     static func relativeReset(_ date: Date?) -> String? {
         guard let date else { return nil }
@@ -777,6 +779,19 @@ enum MenuBarGlyph {
             return true
         }
     }
+    /// Draws the account label small at the bottom right of a provider logo.
+    private static func badge(_ label: String, on image: NSImage, fontSize: CGFloat, color: NSColor) -> NSImage {
+        let font = NSFont.systemFont(ofSize: max(7.5, fontSize * 0.66), weight: .bold)
+        let text = label as NSString
+        let width = ceil(text.size(withAttributes: [.font: font]).width)
+        let drop: CGFloat = 2
+        let size = NSSize(width: image.size.width + 0.5 + width, height: image.size.height + drop)
+        return NSImage(size: size, flipped: false) { _ in
+            image.draw(in: NSRect(x: 0, y: drop, width: image.size.width, height: image.size.height))
+            text.draw(at: NSPoint(x: image.size.width + 0.5, y: font.descender), withAttributes: [.font: font, .foregroundColor: color])
+            return true
+        }
+    }
     static func usageTitle(_ parts: [UsagePart], fontSize: CGFloat, compact: Bool, textColor: NSColor = .labelColor, lowColor: NSColor, separatorColor: NSColor = .secondaryLabelColor) -> NSAttributedString {
         let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
         let title = NSMutableAttributedString()
@@ -789,11 +804,14 @@ enum MenuBarGlyph {
                 ?? logo(part.logo, size: iconSize, color: part.logo == "logo-claude" ? claudeOrange : textColor)
             if let image {
                 let attachment = NSTextAttachment()
-                attachment.image = image
-                attachment.bounds = NSRect(x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
+                let badged = part.account.map { badge($0, on: image, fontSize: fontSize, color: textColor) } ?? image
+                attachment.image = badged
+                // The badge hangs below the logo; keep the logo itself centered on the text.
+                let drop = badged.size.height - image.size.height
+                attachment.bounds = NSRect(x: 0, y: (font.capHeight - image.size.height) / 2 - drop, width: badged.size.width, height: badged.size.height)
                 title.append(NSAttributedString(attachment: attachment))
                 if !part.text.isEmpty || part.lines != nil {
-                    title.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: compact ? 1 : 3]))
+                    title.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: (compact ? 1 : 3) + (part.account == nil ? 0 : 2)]))
                 }
             }
             if let lines = part.lines {

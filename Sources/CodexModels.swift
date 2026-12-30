@@ -12,6 +12,8 @@ struct CodexAccount: Equatable {
     let isActive: Bool
     /// Plan type from Codex App Server, e.g. `self_serve_business_prolite`.
     var planType: String? = nil
+    /// Set for a sign-in read from an extra config folder, which codex-auth cannot switch to.
+    var configFolder: URL? = nil
 
     /// Pro plans and Business premium (prolite) seats only have a weekly limit; their 5-hour figure is a placeholder.
     var hasFiveHourLimit: Bool { Self.hasFiveHourLimit(plan: plan, planType: planType) }
@@ -90,6 +92,29 @@ struct DirectUsageSnapshot: Equatable, Codable {
     var weeklyReported = true
 }
 
+struct CodexFolderReading: Equatable {
+    let email: String
+    let planType: String?
+    let usage: DirectUsageSnapshot?
+
+    /// Accounts signed in to extra folders that codex-auth does not list, once per email.
+    static func unlisted(_ readings: [(folder: URL, reading: CodexFolderReading)], in accounts: [CodexAccount]) -> [CodexAccount] {
+        var seen = Set(accounts.map { $0.email.lowercased() })
+        return readings.compactMap { folder, reading in
+            guard seen.insert(reading.email.lowercased()).inserted else { return nil }
+            return CodexAccount(selector: "", email: reading.email, plan: reading.planType ?? "unknown", fiveHourUsage: "-", weeklyUsage: "-",
+                                fiveHourRemaining: nil, weeklyRemaining: nil, lastActivity: "-", isActive: false,
+                                planType: reading.planType, configFolder: folder)
+        }
+    }
+}
+
+enum CodexFolderResult {
+    case success(CodexFolderReading)
+    case signedOut
+    case failure
+}
+
 struct ResetConsumeReceipt {
     let usageBefore: DirectUsageSnapshot?
     let creditCountBefore: Int?
@@ -134,7 +159,8 @@ extension CodexAccount {
             weeklyRemaining: usage.weeklyReported ? usage.weekly.remainingPercent : nil,
             lastActivity: self.lastActivity,
             isActive: self.isActive,
-            planType: usage.planType ?? self.planType
+            planType: usage.planType ?? self.planType,
+            configFolder: self.configFolder
         )
     }
 }

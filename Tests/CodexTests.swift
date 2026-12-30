@@ -280,6 +280,25 @@ struct CodexTests {
         expect(isolated.savedUsage(listing: "table") { _ in fatalError("no export for table output") }.isEmpty,
                "legacy listings cannot trigger an unverified read")
 
+        // An extra config folder is read as its own Codex home and keeps the real HOME.
+        let folder = root.appendingPathComponent(".codex-work", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let folderClient = try client(named: "folder", script: [initialization, #"""
+        [ "${CODEX_HOME##*/}" = .codex-work ] && [ "$HOME" != "$CODEX_HOME" ] || exit 10
+        printf '%s\n' '{"id":1,"result":{"account":{"type":"chatgpt","email":"TWO@example.com","planType":"plus"}}}'
+        """#, limits].joined(separator: "\n"))
+        guard case .success(let folderReading)? = folderClient.folderUsage([folder])[folder] else { fatalError("Config folder must report its account") }
+        expect(folderReading.email == "TWO@example.com" && folderReading.usage?.fiveHour.remainingPercent == 10, "config folder quota")
+        expect(CodexFolderReading.unlisted([(folder, folderReading)], in: [active, inactive]).isEmpty, "a listed account is not repeated")
+        let unlisted = CodexFolderReading.unlisted([(folder, folderReading), (root, folderReading)], in: [active])
+        expect(unlisted.count == 1 && unlisted[0].configFolder == folder && !unlisted[0].isActive, "an unlisted folder account appears once")
+        expect(unlisted[0].applying(folderReading.usage!).configFolder == folder, "applying usage keeps the folder")
+        let emptyFolder = try client(named: "folder-signed-out", script: [initialization,
+            #"printf '%s\n' '{"id":1,"result":{"account":null}}'"#].joined(separator: "\n"))
+        if case .signedOut? = emptyFolder.folderUsage([folder])[folder] {} else { fatalError("A signed-out folder must be recognised") }
+        let skipped = isolated.savedUsage(listing: listing, skipping: ["two@example.com"]) { _ in true }
+        expect(skipped.isEmpty, "accounts read from a folder skip the saved export")
+
         let ambiguous = await service.fetchStatus(for: [active, account("ONE@example.com", active: false)])
         expect(ambiguous.usage.isEmpty && ambiguous.usageError != nil, "shared email is insufficient to verify workspace")
 
@@ -435,6 +454,7 @@ struct CodexTests {
         expect(preferences.remindersEnabled && preferences.reminderThreshold == 10, "reminder defaults preserved")
         preferences.setCustomLabel("Demo", forEmail: "one@example.com")
         expect(preferences.accountLabels()["one@example.com"] == "Demo", "custom labels persist")
+        expect(preferences.shortLabel("Demo") == "DEMO" && preferences.shortLabel("Personal") == "P", "a long alias shortens to its first character")
         preferences.clearCustomLabel(forEmail: "one@example.com")
         expect(preferences.accountLabels().isEmpty, "label removal invalidates cache")
         expect(preferences.defaultLabel(forEmail: "+one@example.com") == "O", "public label is first alphanumeric character")

@@ -37,6 +37,7 @@ struct ProviderTests {
         try testClaudeProfileSelection()
         try testClaudeTerminalProfile()
         try testClaudeProfileLaunch()
+        try testOpenCodeUsage()
         print("Provider status tests passed.")
     }
 
@@ -52,7 +53,9 @@ struct ProviderTests {
             auth) printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","email":"example@example.com","orgId":"demo","subscriptionType":"team"}' ;;
             -p)
                 [ "$2" = "--safe-mode" ] || exit 1
-                printf '%s\n' '{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"weekly_all","percent":100}]}}}'
+                read -r first && read -r second || exit 1
+                case "$second" in *'"get_usage"'*'"skip_behaviors":true'*) ;; *) exit 1 ;; esac
+                printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}' '{"type":"control_response","response":{"subtype":"success","request_id":"2","response":{"rate_limits":{"five_hour":null,"seven_day":{"utilization":100,"resets_at":null}}}}}'
                 ;;
             *) exit 1 ;;
         esac
@@ -88,7 +91,7 @@ struct ProviderTests {
                 [ "$2" = "--safe-mode" ] || exit 1
                 # Fail immediately if /usage could scan history and time out.
                 if /bin/ls "$history/" >/dev/null || /bin/cat "$history/session.jsonl" >/dev/null; then exit 1; fi
-                printf '%s\n' '{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"weekly_all","percent":1},{"kind":"weekly_scoped","percent":0}]}}}'
+                printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}' '{"type":"control_response","response":{"subtype":"success","request_id":"2","response":{"rate_limits":{"seven_day":{"utilization":1}}}}}'
                 ;;
             *) exit 1 ;;
         esac
@@ -97,6 +100,43 @@ struct ProviderTests {
         let personal = try ClaudeCLI.readQuota(using: cli.path, account: .personal, directory: root,
                                                expectedIdentity: "example@example.com:demo").get()
         precondition(personal.fiveHour == nil && personal.weekly?.remainingPercent == 99)
+        let folder = try ClaudeCLI.readFolder(using: cli.path, directory: root).get()
+        precondition(folder?.account.plan == "Claude Max" && folder?.usage?.weekly?.remainingPercent == 99)
+        let expired = ClaudeFolderAccount(account: folder!.account, usage: .init(
+            fiveHour: .init(remainingPercent: 10, resetAt: Date(timeIntervalSinceNow: -1)), weekly: nil, observedAt: Date()))
+        precondition(expired.currentUsage() == nil)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let live = Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"2","response":{"rate_limits":{"five_hour":{"utilization":22.4,"resets_at":"2099-01-01T00:00:00.5+00:00"},"seven_day":{"utilization":5,"resets_at":"2001-01-01T00:00:00Z"}}}}}"#.utf8)
+        let reply = ClaudeUsageImport.controlReading(from: live, requestID: "2", now: now)
+        precondition(reply?.fiveHour?.remainingPercent == 78 && reply?.weekly == nil)
+        precondition(ClaudeUsageImport.controlReading(from: live, requestID: "1", now: now) == nil)
+    }
+
+    private static func testOpenCodeUsage() throws {
+        let payload = #"{"data":{"go":{"rolling":{"percent":12.4,"limited":false,"resetsAt":1800000000000},"weekly":{"percent":100,"limited":true,"resetsAt":1900000000000},"monthly":null},"budgets":[]}}"#
+        let usage = OpenCodeUsage.parse(Data(payload.utf8))
+        precondition(usage?.rolling?.remainingPercent == 88 && usage?.weekly?.remainingPercent == 0 && usage?.monthly == nil)
+        let later = usage?.current(at: Date(timeIntervalSince1970: 1_850_000_000))
+        precondition(later?.rolling == nil && later?.weekly != nil)
+        precondition(OpenCodeUsage.parse(Data(#"{"data":{"go":null}}"#.utf8))?.isEmpty == true)
+        precondition(OpenCodeUsage.parse(Data("offline".utf8)) == nil)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cli = root.appendingPathComponent("opencode")
+        func install(status: String) throws {
+            let script = "#!/bin/sh\ncase \"$1\" in\nservice) echo '\(status)' ;;\napi) echo run >> \"$0.api\"; echo '\(payload)' ;;\nesac\n"
+            try Data(script.utf8).write(to: cli)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        }
+        try install(status: "stopped")
+        if case .success = OpenCodeCLI.readUsage(using: cli.path) { preconditionFailure("A stopped service must not be started") }
+        precondition(!FileManager.default.fileExists(atPath: cli.path + ".api"))
+        try install(status: "http://127.0.0.1:1")
+        let read = try OpenCodeCLI.readUsage(using: cli.path).get()
+        precondition(read == usage)
     }
 
     private static func testClaudeTerminalProfile() throws {
@@ -245,14 +285,17 @@ struct ProviderTests {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = AppPreferences(defaults: defaults)
-        precondition(preferences.showsClaudeQuotaInMenuBar(.personal, active: .personal))
-        precondition(!preferences.showsClaudeQuotaInMenuBar(.team, active: .personal))
-        precondition(preferences.showsClaudeQuotaInMenuBar(.team, active: .team))
-        precondition(!preferences.showsClaudeQuotaInMenuBar(.personal, active: nil))
+        precondition(preferences.showsClaudeQuotaInMenuBar(.personal, isKnown: true))
+        precondition(!preferences.showsClaudeQuotaInMenuBar(.team, isKnown: false))
         preferences.setClaudeQuotaInMenuBar(true, for: .team)
-        precondition(preferences.showsClaudeQuotaInMenuBar(.team, active: .personal))
+        precondition(preferences.showsClaudeQuotaInMenuBar(.team, isKnown: false))
         preferences.setClaudeQuotaInMenuBar(false, for: .personal)
-        precondition(!preferences.showsClaudeQuotaInMenuBar(.personal, active: .personal))
+        precondition(!preferences.showsClaudeQuotaInMenuBar(.personal, isKnown: true))
+        precondition(preferences.showsCodexQuotaInMenuBar("a@example.com"), "every saved Codex account shows by default")
+        preferences.setCodexQuotaInMenuBar(false, for: "A@example.com")
+        precondition(!preferences.showsCodexQuotaInMenuBar("a@example.com") && preferences.showsCodexQuotaInMenuBar("b@example.com"))
+        preferences.setCodexQuotaInMenuBar(true, for: "a@example.com")
+        precondition(preferences.showsCodexQuotaInMenuBar("a@example.com"))
     }
 
     private static func testClaudeStatusline() throws {

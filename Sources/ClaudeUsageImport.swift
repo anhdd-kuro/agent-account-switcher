@@ -84,13 +84,59 @@ enum ClaudeUsageImport {
             guard scope?.model == nil, scope?.surface == nil, (0...100).contains(percent) else { return nil }
             var reset: Date?
             if let resets_at {
-                let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-                guard let parsed = (try? fractional.parse(resets_at)) ?? (try? Date.ISO8601FormatStyle().parse(resets_at)),
-                      parsed > now else { return nil }
+                guard let parsed = futureDate(resets_at, now: now) else { return nil }
                 reset = parsed
             }
             return .init(remainingPercent: Int((100 - percent).rounded()), resetAt: reset)
         }
+    }
+
+    private static func futureDate(_ text: String, now: Date) -> Date? {
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        guard let date = (try? fractional.parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text)), date > now else { return nil }
+        return date
+    }
+
+    private struct ControlMessage: Decodable {
+        struct Reply: Decodable {
+            let subtype: String?
+            let request_id: String?
+            let response: Report?
+        }
+        struct Report: Decodable { let rate_limits: Windows? }
+        struct Windows: Decodable {
+            let five_hour: Window?
+            let seven_day: Window?
+        }
+        struct Window: Decodable {
+            let utilization: Double?
+            let resets_at: String?
+
+            func quota(at now: Date) -> ClaudeUsageReading.Quota? {
+                guard let utilization, (0...100).contains(utilization) else { return nil }
+                let reset = resets_at.flatMap { futureDate($0, now: now) }
+                guard resets_at == nil || reset != nil else { return nil }
+                return .init(remainingPercent: Int((100 - utilization).rounded()), resetAt: reset)
+            }
+        }
+        let type: String
+        let response: Reply?
+    }
+
+    /// Reads the reply to a `get_usage` control request.
+    static func controlReading(from data: Data, requestID: String, now: Date) -> ClaudeUsageReading? {
+        guard data.count <= maximumInputBytes else { return nil }
+        let decoder = JSONDecoder()
+        for line in data.split(separator: 10) {
+            guard let message = try? decoder.decode(ControlMessage.self, from: line), message.type == "control_response",
+                  let reply = message.response, reply.request_id == requestID else { continue }
+            guard reply.subtype == "success" else { return nil }
+            let limits = reply.response?.rate_limits
+            let fiveHour = limits?.five_hour?.quota(at: now)
+            let weekly = limits?.seven_day?.quota(at: now)
+            return fiveHour == nil && weekly == nil ? nil : .init(fiveHour: fiveHour, weekly: weekly, observedAt: now)
+        }
+        return nil
     }
 
     static func reading(from data: Data, now: Date) -> ClaudeUsageReading? {

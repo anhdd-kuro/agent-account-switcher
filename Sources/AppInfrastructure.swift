@@ -88,6 +88,24 @@ enum ProcessRunner {
     }
 }
 
+enum AgentSessionEnvironment {
+    // `open` passes the caller's environment to the app. When a coding agent launches it,
+    // the agent's CODEX_HOME would point the app at that agent's account.
+    static func inheritedKeys(in environment: [String: String]) -> [String] {
+        let markers = ["CODEX_THREAD_ID", "CODEX_CI", "T3CODE_THREAD_ID", "CLAUDECODE"]
+        guard markers.contains(where: { environment[$0] != nil }) else { return [] }
+        return environment.keys.filter { key in
+            guard !key.hasPrefix("CODEX_ACCOUNT_SWITCHER_") else { return false }
+            return ["CLAUDECODE", "CLAUDE_CONFIG_DIR"].contains(key)
+                || ["CODEX_", "T3CODE_", "CLAUDE_CODE_"].contains(where: key.hasPrefix)
+        }.sorted()
+    }
+
+    static func clear() {
+        for key in inheritedKeys(in: ProcessInfo.processInfo.environment) { unsetenv(key) }
+    }
+}
+
 enum SignInTerminal {
     // The CLI runs in an app-created .command window. Leave it open on failure
     // and target the same Terminal tab after the shell has exited on success.

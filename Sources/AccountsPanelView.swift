@@ -8,8 +8,12 @@ extension AccountSwitcherPanelView {
         y = buildCodexCards(into: body, y: y, theme: theme)
         y = sectionHeader("Claude", logo: "logo-claude", addLabel: "Sign in using Claude Code", add: { [weak self] in self?.actions.claude.signIn(nil) }, into: body, y: y + 6, theme: theme)
         y = buildClaudeCards(into: body, y: y, theme: theme)
+        if state.openCode.isInstalled {
+            y = sectionHeader("OpenCode", logo: "logo-opencode", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
+            y = buildOpenCodeCard(into: body, y: y, theme: theme)
+        }
         guard state.cursor.isInstalled else { return y }
-        y = sectionHeader("Cursor", logo: "logo-cursor", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
+        y = sectionHeader("Grok Build", logo: "logo-cursor", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
         return buildCursorCard(into: body, y: y, theme: theme)
     }
 
@@ -69,24 +73,49 @@ extension AccountSwitcherPanelView {
         }
         let failed = state.failedSavedQuotaEmails.contains(account.email)
         let unavailable = account.isActive ? state.codexUsageError : (failed ? "Refresh failed" : "Refresh to check quota")
-        let source = failed ? "Cached · Refresh failed" : "Last read"
-        let detail = !account.isActive && snapshot != nil ? "\(account.planLabel) · \(source)" : account.planLabel
+        let alias = state.codexAliases[account.email].flatMap { $0.isEmpty ? nil : $0 }
+        let identity = [account.planLabel, alias == nil ? nil : account.email].compactMap { $0 }.joined(separator: " · ")
+        let detail = account.isActive || snapshot == nil ? identity : (failed ? "Refresh failed · \(identity)" : "\(identity) · Last read")
         return usageCard(
             UsageCard(
-                title: account.email,
+                title: alias ?? account.email,
                 detail: detail,
                 isActive: account.isActive,
                 needsLogin: needsLogin,
                 windows: windows,
                 usageNote: windows.isEmpty ? unavailable : nil,
-                tooltip: account.isActive ? nil : "Switch to \(account.email)",
-                switchAction: account.isActive || needsLogin || isArmed || state.isSwitching || state.isRedeemingReset ? nil : { [weak self] in self?.actions.switchAccount(account.email) }
+                tooltip: account.isActive ? nil : (account.configFolder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "Switch to \(account.email)"),
+                switchAction: account.isActive || account.configFolder != nil || needsLogin || isArmed || state.isSwitching || state.isRedeemingReset ? nil : { [weak self] in self?.actions.switchAccount(account.email) },
+                actionLabel: "Switch to \(account.email)"
             ),
-            trailing: trailing,
+            trailing: trailing + accountControls(
+                name: "Codex \(account.email)", isShown: state.menuBarCodexEmails.contains(account.email), modeEnabled: state.usageMode != .off, theme: theme,
+                editAlias: { [weak self] in self?.actions.editAccountLabel(account.email, $0) },
+                setShown: { [weak self] in self?.actions.setCodexInMenuBar(account.email, $0) }
+            ),
             divider: divider,
             theme: theme,
             y: y
         )
+    }
+
+    private func accountControls(name: String, isShown: Bool, modeEnabled: Bool, theme: PanelTheme,
+                                 editAlias: ((NSView) -> Void)?, setShown: ((Bool) -> Void)?) -> [NSButton] {
+        var controls: [NSButton] = []
+        if let editAlias {
+            let edit = GlassButton(symbol: "pencil", style: .icon, theme: theme, height: 20, fontSize: 10,
+                                   accessibilityLabel: "Edit alias for \(name)", onPressFrom: { editAlias($0) })
+            edit.toolTip = "Edit alias"
+            controls.append(edit)
+        }
+        if let setShown {
+            let toggle = ToggleSwitch(isOn: modeEnabled && isShown, theme: theme, accessibilityLabel: "Show \(name) in menu bar") { setShown(!isShown) }
+            toggle.isEnabled = modeEnabled
+            toggle.alphaValue = modeEnabled ? 1 : 0.5
+            toggle.toolTip = "Show in menu bar"
+            controls.append(toggle)
+        }
+        return controls
     }
 
     func switchConfirmationButtons(theme: PanelTheme, confirm: @escaping () -> Void) -> [GlassButton] {
@@ -109,7 +138,7 @@ extension AccountSwitcherPanelView {
         let switchAction: (() -> Void)?
         var actionLabel: String? = nil
     }
-    private func usageCard(_ card: UsageCard, trailing: [GlassButton], divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
+    private func usageCard(_ card: UsageCard, trailing: [NSButton], divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
         let headerHeight: CGFloat = 22
         let rowHeight: CGFloat = 18
         let padding: CGFloat = 9
@@ -126,7 +155,12 @@ extension AccountSwitcherPanelView {
             action: card.switchAction
         )
         row.toolTip = card.tooltip
-        row.alphaValue = card.isActive ? 1 : 0.5
+        // Dim the account, not its buttons: a dimmed switch reads as disabled.
+        defer {
+            if !card.isActive {
+                for view in row.subviews where !(view is NSButton) { view.alphaValue = 0.5 }
+            }
+        }
         if divider {
             row.addSubview(HairlineView(frame: NSRect(x: 6, y: 0, width: contentWidth - 12, height: 0.5), color: theme.hairline))
         }
@@ -224,7 +258,7 @@ extension AccountSwitcherPanelView {
 
 extension AccountSwitcherPanelView {
     fileprivate func buildCursorCard(into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
-        let label = state.cursorDisplayLabel ?? "Cursor"
+        let label = state.cursorDisplayLabel ?? "Grok Build"
         let row = providerUsageRow(title: label, buttonLabel: "Usage Dashboard", action: .openCursorUsage, theme: theme, y: y)
         body.addSubview(row)
         return row.frame.maxY + 8
@@ -245,6 +279,11 @@ extension AccountSwitcherPanelView {
             body.addSubview(row)
             nextY = row.frame.maxY
         }
+        for folder in state.claude.folders {
+            let row = claudeFolderCard(folder, divider: nextY > y, y: nextY, theme: theme)
+            body.addSubview(row)
+            nextY = row.frame.maxY
+        }
         if nextY == y {
             let row = providerUsageRow(title: "No Claude accounts", detail: state.claude.lastError, buttonLabel: "Sign In to Claude…",
                                        action: .addClaudeAccount, theme: theme, y: y)
@@ -252,6 +291,47 @@ extension AccountSwitcherPanelView {
             nextY = row.frame.maxY
         }
         return nextY + 8
+    }
+
+    private func claudeWindows(_ reading: ClaudeUsageReading?) -> [(String, Int?, String)] {
+        [("5h", reading?.fiveHour), ("7d", reading?.weekly)].compactMap { label, quota in
+            quota.map { (label, $0.remainingPercent, MenuBarGlyph.relativeReset($0.resetAt) ?? "") }
+        }
+    }
+
+    private func claudeFolderCard(_ folder: ClaudeFolderAccount, divider: Bool, y: CGFloat, theme: PanelTheme) -> NSView {
+        let account = folder.account
+        let windows = claudeWindows(folder.usage)
+        let detail = [account.planLabel, account.email].filter { !$0.isEmpty }.joined(separator: " · ")
+        return usageCard(
+            UsageCard(title: state.label(for: account), detail: detail, isActive: false, needsLogin: false, windows: windows,
+                      usageNote: windows.isEmpty ? "Quota unavailable" : nil, tooltip: nil, switchAction: nil),
+            trailing: accountControls(
+                name: "Claude \(account.email)", isShown: state.claude.menuBarFolderIDs.contains(account.id),
+                modeEnabled: state.claudeUsageMode != .off, theme: theme,
+                editAlias: { [weak self] in self?.actions.claude.editAccountLabel(account.id, $0) },
+                setShown: { [weak self] in self?.actions.claude.setFolderInMenuBar(account.id, $0) }
+            ),
+            divider: divider, theme: theme, y: y
+        )
+    }
+
+    private func buildOpenCodeCard(into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
+        let usage = state.openCode.usage
+        let windows: [(String, Int?, String)] = [("5h", usage?.rolling), ("7d", usage?.weekly), ("30d", usage?.monthly)].compactMap { label, window in
+            window.map { (label, $0.remainingPercent, MenuBarGlyph.relativeReset($0.resetAt) ?? "") }
+        }
+        let error = state.openCode.error
+        let row = usageCard(
+            UsageCard(title: "OpenCode Go", detail: windows.isEmpty ? "" : (error ?? ""), isActive: true, needsLogin: false, windows: windows,
+                      usageNote: windows.isEmpty ? (error ?? (usage == nil ? "Checking usage…" : "No OpenCode Go limits")) : nil,
+                      tooltip: nil, switchAction: nil),
+            trailing: accountControls(name: "OpenCode", isShown: state.showsOpenCodeInMenuBar, modeEnabled: true, theme: theme,
+                                      editAlias: nil, setShown: { [weak self] in self?.actions.setOpenCodeInMenuBar($0) }),
+            divider: false, theme: theme, y: y
+        )
+        body.addSubview(row)
+        return row.frame.maxY + 8
     }
 
     private func claudeCard(account: ClaudeAccountSummary?, slot: ClaudeUsageImport.Account?, isActive: Bool,
@@ -265,9 +345,7 @@ extension AccountSwitcherPanelView {
             return { [weak self] in self?.actions.claude.switchProfile(account) }
         }
         let reading = slot.flatMap { state.claude.usageByAccount[$0] }
-        let windows: [(String, Int?, String)] = [("5h", reading?.fiveHour), ("7d", reading?.weekly)].compactMap { label, quota in
-            quota.map { (label, $0.remainingPercent, MenuBarGlyph.relativeReset($0.resetAt) ?? "") }
-        }
+        let windows = claudeWindows(reading)
         let profileDetail = [account?.planLabel, account?.email].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let detail = pending ? (state.claude.profileProgressText ?? profileDetail) : profileDetail
         let tooltip = action.map { _ in signingIn ? "Cancel the pending profile change" : "Select Claude \(name)" }
@@ -281,7 +359,13 @@ extension AccountSwitcherPanelView {
             UsageCard(title: title, detail: detail, isActive: isActive, needsLogin: false, windows: windows,
                       usageNote: nil, tooltip: tooltip, switchAction: action,
                       actionLabel: signingIn ? "Cancel Claude sign-in" : "Switch to Claude \(name)"),
-            trailing: trailing, divider: divider, theme: theme, y: y
+            trailing: trailing + accountControls(
+                name: "Claude \(name)", isShown: slot.map(state.menuBarClaudeAccounts.contains) ?? false,
+                modeEnabled: state.claudeUsageMode != .off, theme: theme,
+                editAlias: account.map { account in { [weak self] in self?.actions.claude.editAccountLabel(account.id, $0) } },
+                setShown: slot.map { slot in { [weak self] in self?.actions.claude.setInMenuBar(slot, $0) } }
+            ),
+            divider: divider, theme: theme, y: y
         )
     }
 

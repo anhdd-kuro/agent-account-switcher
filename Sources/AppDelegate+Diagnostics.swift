@@ -9,8 +9,8 @@ extension AppDelegate {
     func recordSwitch(from: CodexAccount?, to: CodexAccount?, automatic: Bool, reason: String, result: String) {
         let entry = SwitchHistoryEntry(
             date: Date(),
-            fromLabel: from.map(preferences.displayLabel(for:)) ?? "?",
-            toLabel: to.map(preferences.displayLabel(for:)) ?? "?",
+            fromLabel: from.map(toolbarLabel(for:)) ?? "?",
+            toLabel: to.map(toolbarLabel(for:)) ?? "?",
             automatic: automatic,
             reason: reason,
             result: result
@@ -80,12 +80,14 @@ extension AppDelegate {
             "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "codex-auth: \(auth)",
             "desktop: \(desktop)",
-            "saved accounts: \(accounts.count)",
+            "saved accounts: \(accounts.filter { $0.configFolder == nil }.count)",
             "refresh: \(lastUpdatedText())",
             "Claude CLI: \(claudeCLI)",
             "Claude signed in: \(claude.active != nil)",
             "Claude session check: \(claude.updatedText)",
-            "Cursor: \(cursor.state.isInstalled ? "installed" : "not detected")",
+            "Grok Build: \(cursor.state.isInstalled ? "installed" : "not detected")",
+            "OpenCode: \(openCode.state.isInstalled ? (openCode.state.error ?? "ready") : "not detected")",
+            "config folders: \(configFolders(.codex).count) Codex, \(configFolders(.claude).count) Claude",
             "switch history:"
         ] + (entries.isEmpty ? ["none"] : entries) + [
             "reset history:"

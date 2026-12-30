@@ -9,7 +9,7 @@ enum AnalyticsCursorImportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupportedFile:
-            return "Choose a local UTF-8 CSV exported from Cursor Dashboard → Usage."
+            return "Choose a local UTF-8 CSV exported from the Cursor dashboard → Usage."
         case .missingTokenRows:
             return "The CSV has no readable token usage. Export events with Date, Model, Input (w/o Cache Write), Cache Read, and Output Tokens columns."
         }

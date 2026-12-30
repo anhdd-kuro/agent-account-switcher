@@ -11,16 +11,21 @@ struct PanelRendering {
         let now = Date()
         var switched: String?
         var editedClaude: String?
+        var editedCodex: String?
         var switchedClaude: ClaudeUsageImport.Account?
         var editedCursor = false
+        var codexMenuBar: (String, Bool)?
+        var claudeMenuBar: (ClaudeUsageImport.Account, Bool)?
+        var openCodeMenuBar: Bool?
+        var folderMenuBar: (String, Bool)?
         var settingsAction: SettingsPanelAction?
         var settingsAnchor: NSView?
         let actions = AccountPanelActions(
             switchAccount: { switched = $0 }, logoutAccount: { _, _ in }, refresh: {},
-            editAccountLabel: { _, _ in }, editCursorLabel: { _ in editedCursor = true }, showResetCredits: {}, redeemResetCredit: { _, _ in },
+            editAccountLabel: { email, _ in editedCodex = email }, editCursorLabel: { _ in editedCursor = true }, setCodexInMenuBar: { codexMenuBar = ($0, $1) }, setOpenCodeInMenuBar: { openCodeMenuBar = $0 }, showResetCredits: {}, redeemResetCredit: { _, _ in },
             selectRouteBProfile: { _ in }, settingsAction: { settingsAction = $0; settingsAnchor = $1 },
             panelInteractionEnded: {}, close: {},
-            claude: ClaudePanelActions(signIn: { _ in }, editAccountLabel: { id, _ in editedClaude = id }, switchProfile: { switchedClaude = $0 }),
+            claude: ClaudePanelActions(signIn: { _ in }, editAccountLabel: { id, _ in editedClaude = id }, switchProfile: { switchedClaude = $0 }, setInMenuBar: { claudeMenuBar = ($0, $1) }, setFolderInMenuBar: { folderMenuBar = ($0, $1) }),
             analytics: AnalyticsPanelActions(selectPeriod: { _ in }, refresh: {})
         )
         let cases: [(String, AccountPanelMode, String)] = [
@@ -29,6 +34,7 @@ struct PanelRendering {
             ("accounts-codex-failed", .usage, "codex-failed"),
             ("accounts-team-missing", .usage, "team-missing"),
             ("accounts-claude-both", .usage, "team-and-personal"),
+            ("accounts-folders", .usage, "folders"), ("settings-folders", .settings, "folders"), ("resets-folders", .resets, "folders"),
             ("resets", .resets, "standard"), ("resets-cached", .resets, "resets-cached"),
             ("resets-confirm-switch", .resets, "armed"), ("resets-inactive-signed-out", .resets, "signed-out"),
             ("reset-sign-in", .resets, "reset-sign-in"), ("reset-sign-in-busy", .resets, "reset-sign-in-busy"),
@@ -36,6 +42,7 @@ struct PanelRendering {
             ("settings-connect", .settings, "needs-connect"),
             ("settings-claude-accounts", .settings, "claude-accounts"),
             ("settings-claude-active", .settings, "claude-active"),
+            ("settings-all-accounts", .settings, "team-and-personal"),
             ("route-b", .routeB, "standard"),
             ("analytics", .analytics, "standard"), ("empty", .usage, "empty"),
             ("signed-out", .usage, "signed-out"), ("confirm-switch", .usage, "armed"),
@@ -78,8 +85,28 @@ struct PanelRendering {
                     let usage = elements.compactMap { $0 as? TileView }.first { $0.accessibilityLabel() == "Usage & Resets" }
                     precondition(usage?.accessibilityPerformPress() == true)
                     precondition(settingsAction == .claudeQuotaSettings && settingsAnchor === usage?.superview)
-                    precondition(!elements.compactMap { $0 as? ToggleSwitch }.contains { $0.accessibilityLabel()?.hasPrefix("Show Claude") == true })
                     settingsAnchor = nil
+                }
+                if name == "settings-all-accounts" {
+                    let title = MenuBarGlyph.usageTitle(state.menuBarPreview, fontSize: 12.5, compact: false, lowColor: .labelColor)
+                    var unlabelled = state.menuBarPreview
+                    for index in unlabelled.indices { unlabelled[index].account = nil }
+                    let plain = MenuBarGlyph.usageTitle(unlabelled, fontSize: 12.5, compact: false, lowColor: .labelColor)
+                    precondition(title.string == plain.string && title.size().width > plain.size().width, "labels sit on the provider logos")
+                    for compact in [false, true] {
+                        let bar = MenuBarGlyph.usageTitle(state.menuBarPreview, fontSize: compact ? 11 : 12.5, compact: compact, lowColor: .labelColor)
+                        let field = NSTextField(labelWithAttributedString: bar)
+                        field.appearance = app.appearance
+                        field.drawsBackground = true
+                        field.sizeToFit()
+                        let scale: CGFloat = 4
+                        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(field.frame.width * scale), pixelsHigh: Int(field.frame.height * scale), bitsPerSample: 8,
+                                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                        bitmap.size = field.frame.size
+                        field.cacheDisplay(in: field.bounds, to: bitmap)
+                        try bitmap.representation(using: .png, properties: [:])!
+                            .write(to: output.appendingPathComponent("menu-bar-\(compact ? "small" : "large")-\(appearanceName).png"))
+                    }
                 }
                 if name == "accounts" {
                     let account = descendants(view).compactMap { $0 as? TileView }.first { $0.accessibilityLabel() == "Switch to backup@example.com" }
@@ -153,7 +180,7 @@ struct PanelRendering {
                 if name == "settings-health" {
                     let elements = descendants(view)
                     let labels = elements.compactMap { $0 as? NSTextField }
-                    let expected = ["Codex codex-auth, OK", "Claude Session, Signed out", "Claude Usage, On Claude", "Cursor Usage, On Cursor", "App Notifications, Allowed"]
+                    let expected = ["Codex codex-auth, OK", "Claude Session, Signed out", "Claude Usage, On Claude", "Grok Build Usage, On Grok Build", "App Notifications, Allowed"]
                     for label in expected {
                         precondition(labels.contains { $0.isAccessibilityElement() && $0.accessibilityLabel() == label }, "Missing health check \(label)")
                     }
@@ -194,7 +221,48 @@ struct PanelRendering {
                         precondition(rows.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Refresh to check quota" })
                     }
                 }
+                if name == "accounts-folders" {
+                    let elements = descendants(view)
+                    let toggles = elements.compactMap { $0 as? ToggleSwitch }
+                    toggles.first { $0.accessibilityLabel() == "Show OpenCode in menu bar" }!.performClick(nil)
+                    precondition(openCodeMenuBar == true)
+                    toggles.first { $0.accessibilityLabel() == "Show Claude folder@example.com in menu bar" }!.performClick(nil)
+                    precondition(folderMenuBar! == ("demo-folder", false))
+                    precondition(toggles.contains { $0.accessibilityLabel() == "Show Codex work@example.com in menu bar" })
+                    precondition(!elements.compactMap { $0 as? TileView }.contains { $0.accessibilityLabel() == "Switch to work@example.com" },
+                                 "codex-auth cannot switch to a folder account")
+                    precondition(elements.compactMap { $0 as? UsageBarRowView }.contains { $0.accessibilityLabel()?.hasPrefix("30d 99% left") == true })
+                }
+                if name == "resets-folders" {
+                    precondition(!descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "work@example.com" })
+                }
+                if name == "settings-folders" {
+                    let elements = descendants(view)
+                    precondition(elements.compactMap { $0 as? NSButton }.filter { $0.attributedTitle.string == "Log Out" }.count == 2)
+                    let rows = elements.compactMap { $0 as? TileView }.filter { $0.accessibilityLabel() == "Config folders" }
+                    settingsAction = nil
+                    precondition(rows.count == 2 && rows[0].accessibilityPerformPress() && settingsAction == .codexConfigFolders)
+                    precondition(rows[1].accessibilityPerformPress() && settingsAction == .claudeConfigFolders)
+                    settingsAnchor = nil
+                    if let scroll = elements.compactMap({ $0 as? NSScrollView }).first {
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: 560))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                    }
+                }
                 if name == "accounts-claude-both" {
+                    let toggles = descendants(view).compactMap { $0 as? ToggleSwitch }
+                    toggles.first { $0.accessibilityLabel() == "Show Codex backup@example.com in menu bar" }!.performClick(nil)
+                    precondition(codexMenuBar! == ("backup@example.com", false))
+                    toggles.first { $0.accessibilityLabel() == "Show Claude Personal in menu bar" }!.performClick(nil)
+                    precondition(claudeMenuBar! == (.personal, false))
+                    precondition(toggles.contains { $0.accessibilityLabel() == "Show Claude Team in menu bar" })
+                    precondition(descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Backup work" }, "an alias replaces the email as the title")
+                    editedCodex = nil
+                    editedClaude = nil
+                    let pencils = descendants(view).compactMap { $0 as? GlassButton }
+                    pencils.first { $0.accessibilityLabel() == "Edit alias for Codex backup@example.com" }!.performClick(nil)
+                    pencils.first { $0.accessibilityLabel() == "Edit alias for Claude Personal" }!.performClick(nil)
+                    precondition(editedCodex == "backup@example.com" && editedClaude == "demo-personal-profile")
                     let elements = descendants(view)
                     let headings = elements.compactMap { $0 as? NSTextField }
                     let active = headings.first { $0.stringValue == "Team · team@example.com" }!
@@ -222,7 +290,7 @@ struct PanelRendering {
                     editedClaude = nil
                     editedCursor = false
                     buttons.first { $0.accessibilityLabel() == "Rename Claude account" }?.performClick(nil)
-                    buttons.first { $0.accessibilityLabel() == "Rename Cursor display label" }?.performClick(nil)
+                    buttons.first { $0.accessibilityLabel() == "Rename Grok Build display label" }?.performClick(nil)
                     precondition(editedClaude == "demo-personal" && editedCursor)
                     let reminder = buttons.first { $0 is GlassButton && $0.accessibilityLabel() == "Edit Usage reminder" }!
                     precondition(reminder.image == nil, "Settings popover triggers have no selector arrow")
@@ -269,6 +337,10 @@ struct PanelRendering {
             CodexAccount(selector: "2", email: "backup@example.com", plan: "plus", fiveHourUsage: signedOut ? "Login expired" : "-", weeklyUsage: "-", fiveHourRemaining: nil, weeklyRemaining: nil, lastActivity: "Yesterday", isActive: false)
         ]
         if scenario == "empty" { codex = [] }
+        let folders = scenario == "folders"
+        if folders {
+            codex.append(CodexAccount(selector: "", email: "work@example.com", plan: "self_serve_business_prolite", fiveHourUsage: "-", weeklyUsage: "-", fiveHourRemaining: nil, weeklyRemaining: nil, lastActivity: "-", isActive: false, planType: "self_serve_business_prolite", configFolder: URL(fileURLWithPath: "/tmp/.codex-work")))
+        }
         if scenario == "overflow" {
             codex += (3...18).map { i in
                 CodexAccount(selector: "\(i)", email: "account-\(i)@example.com", plan: "plus", fiveHourUsage: "-", weeklyUsage: "-", fiveHourRemaining: nil, weeklyRemaining: nil, lastActivity: "Yesterday", isActive: false)
@@ -295,6 +367,9 @@ struct PanelRendering {
                 fiveHourReported: false
             )
         }
+        if folders {
+            codexUsageByEmail["work@example.com"] = .init(fiveHour: .init(remainingPercent: 0, resetAt: nil), weekly: .init(remainingPercent: 75, resetAt: now.addingTimeInterval(4 * 86400)), fiveHourReported: false)
+        }
         let claudeUsage: ClaudeUsageReading? = claude.isEmpty || scenario == "needs-connect" || teamMissing ? nil : .init(
             fiveHour: .init(remainingPercent: teamActive ? 97 : 72, resetAt: now.addingTimeInterval(3600)),
             weekly: .init(remainingPercent: teamActive ? 4 : 43, resetAt: now.addingTimeInterval(172800)), observedAt: now
@@ -312,6 +387,12 @@ struct PanelRendering {
         let showsTeam = scenario == "claude-accounts"
         if showsTeam {
             preview.append(.init(logo: "logo-claude", text: "35%", isLow: false, reset: "3h"))
+        }
+        if bothClaudeAccounts {
+            preview[0].account = "A"
+            preview = [preview[0], .init(logo: "logo-openai", text: "52%", isLow: false, reset: "1d", account: "B"),
+                       .init(logo: "logo-claude", text: "56%", isLow: false, reset: "1d", account: "P"),
+                       .init(logo: "logo-claude", text: "97%", isLow: false, reset: "1h", account: "T")]
         }
         return AccountPanelState(
             accounts: codex, activeAccount: codex.first, mode: mode, lastUpdatedText: "just now", lastError: nil, codexUsageError: nil, failedSavedQuotaEmails: scenario == "codex-failed" ? ["backup@example.com"] : [],
@@ -334,18 +415,25 @@ struct PanelRendering {
                     HealthStatus(title: "Session", value: healthError ? "Signed out" : "OK", tone: healthError ? .red : .green),
                     HealthStatus(title: "Usage", value: "On Claude", tone: .neutral)
                 ],
-                cursor: scenario == "empty" ? [] : [HealthStatus(title: "Usage", value: "On Cursor", tone: .neutral)],
+                cursor: scenario == "empty" ? [] : [HealthStatus(title: "Usage", value: "On Grok Build", tone: .neutral)],
                 notifications: HealthStatus(title: "Notifications", value: "Allowed", tone: .green)
             ),
             routeBProfiles: routeBProviderProfiles, selectedRouteBProfileID: nil,
             usageMode: .both, claudeUsageMode: .fiveHour, toolbarDisplayStyle: .detailed,
             activeRefreshInterval: 5, idleRefreshInterval: 30, accountLabels: ["active@example.com": "A", "backup@example.com": "B"],
-            claudeDisplayLabels: ["demo-personal": "Personal Claude"], cursorDisplayLabel: "Work Cursor",
+            codexAliases: bothClaudeAccounts ? ["backup@example.com": "Backup work"] : [:],
+            claudeDisplayLabels: ["demo-personal": "Personal Claude"], cursorDisplayLabel: nil,
             claude: ClaudePanelState(accounts: claude, lastError: nil, updatedText: "just now",
                                      usageByAccount: usageByAccount, usageConnected: claudeUsage != nil || teamMissing, usageAvailable: true,
-                                     profiles: bothClaudeAccounts ? [.personal: .init(id: "demo-personal-profile", title: "Personal", email: "personal@example.com", plan: "Claude Max")] : [:]),
+                                     profiles: bothClaudeAccounts ? [.personal: .init(id: "demo-personal-profile", title: "Personal", email: "personal@example.com", plan: "Claude Max")] : [:],
+                                     folders: folders ? [ClaudeFolderAccount(account: .init(id: "demo-folder", title: "Personal", email: "folder@example.com", plan: "Claude Max"), usage: .init(fiveHour: .init(remainingPercent: 88, resetAt: now.addingTimeInterval(7200)), weekly: .init(remainingPercent: 61, resetAt: now.addingTimeInterval(86400)), observedAt: now))] : [],
+                                     menuBarFolderIDs: ["demo-folder"]),
             codexUsageByEmail: codexUsageByEmail,
             cursor: CursorUsageState(isInstalled: scenario != "empty"),
+            openCode: folders ? OpenCodeUsageState(isInstalled: true, usage: OpenCodeUsage(rolling: .init(remainingPercent: 100, resetAt: now.addingTimeInterval(18000)), weekly: .init(remainingPercent: 100, resetAt: now.addingTimeInterval(5 * 86400)), monthly: .init(remainingPercent: 99, resetAt: now.addingTimeInterval(24 * 86400))))
+                : OpenCodeUsageState(isInstalled: scenario == "health-error" || scenario == "team-missing", error: scenario == "team-missing" ? "Start OpenCode to read usage" : nil),
+            configFolderCounts: folders ? [.codex: 2, .claude: 1] : [:],
+            menuBarCodexEmails: Set(codex.map(\.email)), menuBarClaudeAccounts: [.personal, .team],
             menuBarPreview: preview,
             analytics: AnalyticsPanelState(snapshot: scenario == "loading" ? nil : analytics(now: now), status: AnalyticsScanStatus(isScanning: scenario == "loading", processedBytes: 1024, totalBytes: 4096, lastError: scenario == "error" ? "Synthetic read error" : nil), period: .month),
             toastOnReset: true, confettiOnReset: true, reopenOnSameDesktop: true

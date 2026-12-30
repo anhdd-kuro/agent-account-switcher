@@ -86,7 +86,8 @@ extension AppDelegate {
             guard let directory = preferences.savedClaudeDirectory(for: account) else { return nil }
             return (account, directory, preferences.savedClaudeProfile(for: account)?.id)
         }
-        guard !profiles.isEmpty, let executable = ClaudeCLI.executable() else { return }
+        let folders = extraClaudeFolders
+        guard !profiles.isEmpty || !folders.isEmpty, let executable = ClaudeCLI.executable() else { return }
         lastClaudeQuotaRefreshStartedAt = Date()
         isRefreshingClaudeQuota = true
         if force { claudeQuotaRefreshError = nil }
@@ -97,6 +98,7 @@ extension AppDelegate {
                 (account, directory, identity, ClaudeCLI.readQuota(using: executable, account: account,
                                                                   directory: directory, expectedIdentity: identity))
             } : []
+            let folderResults = supported ? folders.map { ($0, ClaudeCLI.readFolder(using: executable, directory: $0)) } : []
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRefreshingClaudeQuota = false
@@ -116,6 +118,7 @@ extension AppDelegate {
                         errors.append("\(account.rawValue.capitalized): \(error.localizedDescription)")
                     }
                 }
+                errors += self.storeClaudeFolderResults(folderResults)
                 self.claudeQuotaRefreshError = errors.isEmpty ? nil : errors.joined(separator: "\n")
                 // Discard a cache read that may have started before the new reports were stored.
                 self.claudeUsageConfigurationRevision += 1
@@ -272,11 +275,10 @@ extension AppDelegate {
             let title = request.map { "\(name) · \($0.progressText)" } ?? (account == active ? "\(name) · \(activeLabel)" : name)
             let rowWidth = width - 28
             let row = FlippedContainerView(frame: NSRect(x: 0, y: 0, width: rowWidth, height: reading == nil ? 39 : 55))
-            let shows = preferences.showsClaudeQuotaInMenuBar(account, active: active)
+            let shows = showsClaudeInMenuBar(account)
             let toggle = ToggleSwitch(isOn: enabled && shows, theme: theme, accessibilityLabel: "Show Claude \(name) quota in menu bar") { [weak self] in
                 guard let self else { return }
-                let visible = self.preferences.showsClaudeQuotaInMenuBar(account, active: self.activeClaudeQuotaAccount)
-                self.preferences.setClaudeQuotaInMenuBar(!visible, for: account)
+                self.preferences.setClaudeQuotaInMenuBar(!self.showsClaudeInMenuBar(account), for: account)
                 self.refreshUI()
             }
             toggle.isEnabled = enabled

@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+- Show every saved Codex and Claude account in the menu bar, with an on/off switch and an alias per account in the Accounts tab.
+- Read Codex and Claude accounts from extra config folders. `~/.codex` and `~/.claude` followed by `-` or `_` and `work`, `personal`, `01` or `02` load automatically; add others in Settings.
+- Read Claude quota through the Claude Code control protocol instead of the `/usage` command.
+- Show OpenCode Go limits from the running OpenCode service, with an optional menu bar item.
+- Rename Cursor to Grok Build.
+- Ignore `CODEX_HOME` and other agent-session variables when a coding agent launches the app, so it keeps reading the default Codex account.
 - Use the official Codex CLI for active-account usage and reset credits, and run the local account registry helper offline.
-- Show Claude Code quota from the optional local status line. Open Claude resets and Cursor plan usage on their official dashboards. Import Cursor Analytics from a user-selected CSV.
+- Show Claude Code quota from the optional local status line. Open Claude resets and Grok Build plan usage on their official dashboards. Import Grok Build Analytics from a user-selected CSV.
 - Remove the Cursor icon from the menu bar and its display setting.
 - Retire auto-switch, auto-resume and Best next.
 - Read saved Codex accounts' quota on manual Refresh and automatically every 15 minutes, in isolated temporary Codex homes without refresh tokens.

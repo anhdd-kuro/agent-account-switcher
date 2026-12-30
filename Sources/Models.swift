@@ -111,6 +111,8 @@ enum SettingsPanelAction: String {
     case disconnectClaudeUsage
     case claudeQuotaSettings
     case claudeTerminalProfile
+    case codexConfigFolders
+    case claudeConfigFolders
     case styleDetailed
     case styleCompact
     case toggleLaunchAtLogin

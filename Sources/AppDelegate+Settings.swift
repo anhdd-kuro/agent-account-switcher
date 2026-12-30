@@ -66,6 +66,10 @@ extension AppDelegate {
             showClaudeQuotaSettings(from: anchor)
         case .claudeTerminalProfile:
             showClaudeTerminalProfile(from: anchor)
+        case .codexConfigFolders:
+            showConfigFolders(.codex, from: anchor)
+        case .claudeConfigFolders:
+            showConfigFolders(.claude, from: anchor)
         case .testCelebration:
             Celebration.celebrate([WatchedLimit(key: "test", title: "Codex 5h", remaining: 100)], anchor: statusItem.button?.window?.frame)
         case .toggleReopenOnSameDesktop:
@@ -120,7 +124,7 @@ extension AppDelegate {
     func chooseCursorUsageCSV() {
         closeAccountPanel()
         let picker = NSOpenPanel()
-        picker.title = "Import Cursor Usage CSV"
+        picker.title = "Import Grok Build Usage CSV"
         picker.prompt = "Import"
         picker.allowedContentTypes = [.commaSeparatedText]
         picker.canChooseDirectories = false
@@ -132,9 +136,9 @@ extension AppDelegate {
                 switch result {
                 case .success(let count):
                     let message = count == 1 ? "Read 1 token usage row." : "Read \(count) token usage rows."
-                    self?.showAlert(title: "Cursor Usage Imported", message: message)
+                    self?.showAlert(title: "Grok Build Usage Imported", message: message)
                 case .failure(let error):
-                    self?.showAlert(title: "Couldn’t Import Cursor Usage", message: error.localizedDescription)
+                    self?.showAlert(title: "Couldn’t Import Grok Build Usage", message: error.localizedDescription)
                 }
             }
         }
@@ -148,9 +152,9 @@ extension AppDelegate {
         }
     }
 
-    func accountPopup(width: CGFloat) -> NSPopUpButton {
+    func accountPopup(width: CGFloat, savedOnly: Bool = false) -> NSPopUpButton {
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26), pullsDown: false)
-        for account in toolbarAccounts() {
+        for account in toolbarAccounts() where !savedOnly || account.configFolder == nil {
             addPopupItem(
                 to: popup,
                 title: "\(toolbarLabel(for: account))  \(preferences.compactEmail(account.email))",
@@ -206,9 +210,9 @@ extension AppDelegate {
         guard let selected, let account = accounts.first(where: { $0.email == selected }) else { return }
 
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 292, height: 24))
-        field.setAccessibilityLabel("Account display label")
-        field.stringValue = preferences.displayLabel(for: account)
-        field.placeholderString = preferences.defaultLabel(forEmail: account.email)
+        field.setAccessibilityLabel("Account alias")
+        field.stringValue = preferences.customLabel(forEmail: account.email) ?? ""
+        field.placeholderString = account.email
         accountLabelField = field
         popup?.target = self
         popup?.action = #selector(accountLabelPopupChanged(_:))
@@ -216,7 +220,7 @@ extension AppDelegate {
             (popup?.selectedItem?.representedObject as? String) ?? selected
         }
 
-        showSettingsPopover(from: anchor, title: "Account display label", rows: [popup, field].compactMap { $0 },
+        showSettingsPopover(from: anchor, title: "Account alias", rows: [popup, field].compactMap { $0 },
                             extra: (title: "Clear", run: { [weak self] in
             self?.preferences.clearCustomLabel(forEmail: selectedEmail())
             self?.refreshUI()
@@ -228,7 +232,7 @@ extension AppDelegate {
             if value.isEmpty {
                 self.preferences.clearCustomLabel(forEmail: email)
             } else {
-                self.preferences.setCustomLabel(self.preferences.limitedLabel(value), forEmail: email)
+                self.preferences.setCustomLabel(String(value.prefix(32)), forEmail: email)
             }
             self.refreshUI()
             return nil
@@ -239,19 +243,21 @@ extension AppDelegate {
         guard let field = accountLabelField,
               let email = selectedAccountEmail(from: sender),
               let account = accounts.first(where: { $0.email == email }) else { return }
-        field.stringValue = preferences.displayLabel(for: account)
-        field.placeholderString = preferences.defaultLabel(forEmail: account.email)
+        field.stringValue = preferences.customLabel(forEmail: account.email) ?? ""
+        field.placeholderString = account.email
     }
 
     func showClaudeLabelEditor(id: String, from anchor: NSView) {
-        guard let account = claude.accounts.first(where: { $0.id == id }) else { return }
+        let saved = ClaudeUsageImport.Account.allCases.compactMap(preferences.savedClaudeProfile)
+        guard let account = (claude.accounts + saved + claudeFolderAccounts.map(\.account)).first(where: { $0.id == id }) else { return }
         showLocalLabelEditor(label: preferences.claudeDisplayLabels[id], defaultLabel: account.title, from: anchor) { [weak self] label in
             self?.preferences.claudeDisplayLabels[id] = label
+            self?.refreshUI()
         }
     }
 
     func showCursorLabelEditor(from anchor: NSView) {
-        showLocalLabelEditor(label: preferences.cursorDisplayLabel, defaultLabel: "Cursor", from: anchor) { [weak self] label in
+        showLocalLabelEditor(label: preferences.cursorDisplayLabel, defaultLabel: "Grok Build", from: anchor) { [weak self] label in
             self?.preferences.cursorDisplayLabel = label
         }
     }
@@ -273,7 +279,7 @@ extension AppDelegate {
 
     func showRemoveAccountConfirmation(from anchor: NSView?) {
         guard !accounts.isEmpty else { return }
-        let popup = accountPopup(width: 292)
+        let popup = accountPopup(width: 292, savedOnly: true)
         popup.setAccessibilityLabel("Account to remove")
         showSettingsPopover(from: anchor, title: "Remove saved Codex account?", rows: [popup], primary: "Remove", destructive: true) { [weak self] in
             guard let self, let email = self.selectedAccountEmail(from: popup) else { return nil }
@@ -283,7 +289,7 @@ extension AppDelegate {
     }
 
     func confirmLogoutAccount(_ email: String, from anchor: NSView) {
-        guard accounts.contains(where: { $0.email == email }) else { return }
+        guard accounts.contains(where: { $0.email == email && $0.configFolder == nil }) else { return }
         let accountLabel = settingsPopoverMessage("Remove the saved Codex login for \(email) from this Mac?", width: 292)
         showSettingsPopover(from: anchor, title: "Log out of this account?", rows: [accountLabel], primary: "Log Out", destructive: true) { [weak self] in
             self?.runAccountMaintenance(title: "Logging out", args: ["remove", email])

@@ -85,7 +85,38 @@ enum ClaudeCLI {
         guard let before = identity(), expectedIdentity == nil || expectedIdentity == before else {
             return .failure(.message("Sign in to the saved profile to refresh its quota."))
         }
-        // /usage also scans local transcripts for activity stats. Keep that scan
+        guard let reading = requestUsage(using: executable, directory: directory, environment: environment) else {
+            return .failure(.message("Claude Code did not return plan limits."))
+        }
+        guard identity() == before else {
+            return .failure(.message("The Claude Code sign-in changed during refresh."))
+        }
+        return .success(reading)
+    }
+
+    /// Reads whichever account an extra config folder is signed in to. Nil means signed out.
+    static func readFolder(using executable: String, directory: URL) -> Result<ClaudeFolderAccount?, ClaudeError> {
+        func identity() -> Result<ClaudeAccountSummary?, ClaudeError> { authStatus(using: executable, configurationDirectory: directory) }
+        switch identity() {
+        case .failure(let error): return .failure(error)
+        case .success(let account):
+            guard let account, !account.email.isEmpty else { return .success(nil) }
+            let usage = requestUsage(using: executable, directory: directory,
+                                     environment: cliEnvironment(executable: executable, configurationDirectory: directory))
+            guard case .success(let after?) = identity(), after.id == account.id else {
+                return .failure(.message("The Claude Code sign-in changed during refresh."))
+            }
+            return .success(ClaudeFolderAccount(account: account, usage: usage))
+        }
+    }
+
+    /// Asks the user's own Claude Code for plan limits over the Agent SDK control protocol. No prompt is sent.
+    private static func requestUsage(using executable: String, directory: URL, environment: [String: String]) -> ClaudeUsageReading? {
+        let requests = [
+            #"{"type":"control_request","request_id":"1","request":{"subtype":"initialize","hooks":null}}"#,
+            #"{"type":"control_request","request_id":"2","request":{"subtype":"get_usage","skip_behaviors":true}}"#
+        ].joined(separator: "\n") + "\n"
+        // Older versions also scan local transcripts for activity stats. Keep that scan
         // out of quota refreshes, including when profiles share a projects symlink.
         let projects = directory.appendingPathComponent("projects", isDirectory: true).resolvingSymlinksInPath()
         // The sandbox matches the filesystem path (e.g. /private/var, not /var).
@@ -93,18 +124,12 @@ enum ClaudeCLI {
         let quotaProfile = #"(version 1) (allow default) (deny file-read-data (subpath (param "PROJECTS")))"#
         let result = ProcessRunner.run("/usr/bin/sandbox-exec", [
             "-D", "PROJECTS=\(canonicalPath ?? projects.path)", "-p", quotaProfile,
-            executable, "-p", "--safe-mode", "--no-session-persistence", "--output-format", "stream-json",
-            "--verbose", "--tools", "", "--strict-mcp-config", "--", "/usage"
-        ], environment: environment, workingDirectory: FileManager.default.temporaryDirectory,
+            executable, "-p", "--safe-mode", "--no-session-persistence", "--input-format", "stream-json",
+            "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config"
+        ], environment: environment, input: Data(requests.utf8), workingDirectory: FileManager.default.temporaryDirectory,
            includeStandardError: false, timeout: 20)
-        guard result.status == 0,
-              let reading = ClaudeUsageImport.reading(from: Data(result.output.utf8), now: Date()) else {
-            return .failure(.message("Claude Code did not return plan limits."))
-        }
-        guard identity() == before else {
-            return .failure(.message("The Claude Code sign-in changed during refresh."))
-        }
-        return .success(reading)
+        guard result.status == 0 else { return nil }
+        return ClaudeUsageImport.controlReading(from: Data(result.output.utf8), requestID: "2", now: Date())
     }
 
     static func parseAuthStatus(_ result: CommandResult) -> Result<ClaudeAccountSummary?, ClaudeError> {
@@ -205,11 +230,14 @@ enum ClaudeCLI {
         """ + SignInTerminal.closeOnSuccess
     }
 
-    static func cliEnvironment(executable: String, configurationDirectory: URL? = nil) -> [String: String] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static func baseEnvironment(executable: String) -> [String: String] {
         let bin = URL(fileURLWithPath: executable).deletingLastPathComponent().path
-        let path = "\(bin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        var environment = ["HOME": home, "PATH": path, "USER": NSUserName()]
+        return ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+                "PATH": "\(bin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "USER": NSUserName()]
+    }
+
+    static func cliEnvironment(executable: String, configurationDirectory: URL? = nil) -> [String: String] {
+        var environment = baseEnvironment(executable: executable)
         let native = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path
         if let configurationDirectory {
             let path = configurationDirectory.standardizedFileURL.path

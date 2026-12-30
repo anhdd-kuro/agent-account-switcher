@@ -47,6 +47,7 @@ extension AccountSwitcherPanelView {
         var accountRows = orderedAccounts().map { settingsAccountRow($0, theme: theme) }
         accountRows.append(navRow("Add Account…", value: "Browser sign-in", symbol: "plus", tint: .blue, action: .addAccount, theme: theme))
         accountRows.append(navRow("Device Login…", value: "Code on another device", symbol: "desktopcomputer", tint: .neutral, action: .addDeviceAccount, theme: theme))
+        accountRows.append(navRow("Config folders", value: configFolderCount(.codex), action: .codexConfigFolders, theme: theme))
         y = addSection("Codex accounts", rows: accountRows, into: body, y: y, theme: theme)
 
         var claudeRows = state.claude.accounts.map { settingsClaudeRow($0, theme: theme) }
@@ -60,11 +61,12 @@ extension AccountSwitcherPanelView {
                                      action: .claudeTerminalProfile, theme: theme))
         }
         claudeRows.append(navRow("Usage & Resets", value: "Claude", action: .claudeQuotaSettings, theme: theme))
+        claudeRows.append(navRow("Config folders", value: configFolderCount(.claude), action: .claudeConfigFolders, theme: theme))
         y = addSection("Claude accounts", rows: claudeRows, into: body, y: y, theme: theme)
         if state.cursor.isInstalled {
-            y = addSection("Cursor", rows: [
+            y = addSection("Grok Build", rows: [
                 cursorLabelRow(theme: theme),
-                navRow("Usage Dashboard", value: "Cursor", action: .openCursorUsage, theme: theme),
+                navRow("Usage Dashboard", value: "Browser", action: .openCursorUsage, theme: theme),
                 navRow("Import Usage CSV…", value: "From disk", action: .importCursorUsage, theme: theme)
             ], into: body, y: y, theme: theme)
         }
@@ -76,7 +78,7 @@ extension AccountSwitcherPanelView {
             healthRow("Claude", statuses: health.claude, theme: theme)
         ]
         if !health.cursor.isEmpty {
-            healthRows.append(healthRow("Cursor", statuses: health.cursor, theme: theme))
+            healthRows.append(healthRow("Grok Build", statuses: health.cursor, theme: theme))
         }
         healthRows.append(healthRow("App", statuses: [health.notifications], theme: theme))
         y = addSection("Health", rows: healthRows, into: body, y: y, theme: theme)
@@ -89,6 +91,10 @@ extension AccountSwitcherPanelView {
             navRow("Route B profiles", value: nil, tag: "Preview", action: .routeBView, theme: theme)
         ], into: body, y: y, theme: theme)
         return y
+    }
+
+    private func configFolderCount(_ provider: ConfigFolders.Provider) -> String? {
+        state.configFolderCounts[provider].flatMap { $0 > 0 ? "\($0)" : nil }
     }
 
     private func addSection(_ title: String, rows: [SettingsRow], into body: NSView, y: CGFloat, theme: PanelTheme) -> CGFloat {
@@ -187,8 +193,12 @@ extension AccountSwitcherPanelView {
                 self?.actions.logoutAccount(account.email, button)
             })
             logout.isEnabled = !self.state.isSwitching
-            var rightEdge = width - 8 - logout.frame.width
-            row.place(logout, x: rightEdge, y: 9)
+            var rightEdge = width - 8
+            // A folder's sign-in belongs to that folder; only codex-auth accounts can be removed here.
+            if account.configFolder == nil {
+                rightEdge -= logout.frame.width
+                row.place(logout, x: rightEdge, y: 9)
+            }
             let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, onPressFrom: { [weak self] button in
                 self?.actions.editAccountLabel(account.email, button)
             })
@@ -234,7 +244,7 @@ extension AccountSwitcherPanelView {
     private func cursorLabelRow(theme: PanelTheme) -> SettingsRow {
         SettingsRow(height: 42) { [weak self] row, width in
             guard let self else { return }
-            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, accessibilityLabel: "Rename Cursor display label", onPressFrom: { [weak self] button in
+            let rename = GlassButton(title: "Rename", style: .text(theme.text(.blue)), theme: theme, height: 24, accessibilityLabel: "Rename Grok Build display label", onPressFrom: { [weak self] button in
                 self?.actions.editCursorLabel(button)
             })
             let x = width - 12 - rename.frame.width
@@ -256,7 +266,7 @@ extension AccountSwitcherPanelView {
                 textX = 44
             }
             var rightEdge = width - 12
-            if action != .editRefresh && action != .diagnostics && action != .claudeTerminalProfile {
+            if ![.editRefresh, .diagnostics, .claudeTerminalProfile, .codexConfigFolders, .claudeConfigFolders].contains(action) {
                 let chevron = SymbolIconView(frame: .zero, symbol: "chevron.right", color: theme.tertiaryText, pointSize: 10, weight: .bold)
                 tile.place(chevron, x: rightEdge - 8, y: 14, width: 8, height: 12)
                 rightEdge -= 16
@@ -291,7 +301,7 @@ extension AccountSwitcherPanelView {
         SettingsRow(height: CGFloat(statuses.count) * 22 + 14) { row, width in
             let columns = Self.healthColumns
             let groupLabel = makeLabel(group, size: 12.5, weight: .medium, color: theme.primaryText)
-            row.place(groupLabel, x: 12, y: 9, width: 64)
+            row.place(groupLabel, x: 12, y: 9, width: 74)
             for (index, status) in statuses.enumerated() {
                 let y = 10 + CGFloat(index) * 22
                 let title = makeLabel(status.title, size: 11, color: theme.secondaryText)

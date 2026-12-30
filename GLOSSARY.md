@@ -19,6 +19,8 @@ Terms used in this repo and where they live. Read this before choosing where a c
 | Codex account | A ChatGPT login managed by `codex-auth`; switching rewrites Codex's auth and relaunches ChatGPT. |
 | Claude account / profile | The current sign-in reported by Claude Code. `ClaudeCLI.swift`. |
 | Active account | The account Codex or Claude Code is currently using; shown first with a green dot, others dimmed. |
+| Config folder | An extra `CODEX_HOME` or `CLAUDE_CONFIG_DIR` with its own sign-in, found by name or added in Settings. `ConfigFolders.swift`. |
+| Grok Build | The product formerly called Cursor. Code and preference keys still use `cursor`. |
 | 5h / 5-hour window | Short rolling limit. Absent for ChatGPT Pro and Business premium ("prolite") seats. |
 | Weekly / 7d window | Rolling weekly limit, displayed when Codex reports it. |
 | Remaining | 100 minus used. The UI always shows remaining. |
@@ -33,7 +35,7 @@ Terms used in this repo and where they live. Read this before choosing where a c
 |---|---|
 | TokenTracker | The MIT app this feature is ported from. Credited in the README. |
 | Bucket | Token totals for one UTC half hour, source and model. |
-| Source | `codex`, `claude` or `cursor`. Cursor has no local logs; its tokens come from a user-imported account usage export. |
+| Source | `codex`, `claude` or `cursor` (shown as Grok Build). It has no local logs; its tokens come from a user-imported account usage export. |
 | File cursor | Inode, byte offset and head/tail fingerprints per log file; lets scans read only new bytes and detect rewrites. |
 | Rollout | A Codex session log, `.jsonl` or `.jsonl.zst`. |
 | Dedup set | Hashed message ids so replayed or forked sessions are not double counted. |

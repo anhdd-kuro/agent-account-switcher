@@ -42,32 +42,24 @@ extension AppDelegate {
     func menuBarUsageParts(showProgress: Bool = true) -> [(part: MenuBarGlyph.UsagePart, spoken: String)] {
         var parts: [(part: MenuBarGlyph.UsagePart, spoken: String)] = []
         if preferences.usageMode != .off {
-            var codexPart: (part: MenuBarGlyph.UsagePart, spoken: String)?
-            if let account = toolbarStatusAccounts().first {
-                if account.needsLogin {
-                    codexPart = (.init(logo: "logo-openai", text: "Sign in", isLow: true), "Codex needs a fresh sign-in")
-                } else {
-                    let snapshot = directUsageSnapshotsByEmail[account.email]
-                    let mode = account.hasFiveHourLimit ? preferences.usageMode : .weekly
-                    codexPart = menuBarQuotaPart(provider: "Codex", logo: "logo-openai", mode: mode,
-                                                 fiveHour: (account.fiveHourRemaining, snapshot?.fiveHour.resetAt),
-                                                 weekly: (account.weeklyRemaining, snapshot?.weekly.resetAt))
-                }
-            }
+            var codexParts = codexMenuBarParts()
             if showProgress, let operation = statusAnimationTitle {
-                var part = operation == "Switching" ? codexPart?.part : nil
+                var part = operation == "Switching" ? codexParts.first?.part : nil
                 if part == nil { part = .init(logo: "logo-openai", text: "\(operation)…", isLow: false) }
                 part?.spinnerFrame = switchAnimationFrame
-                if let part { codexPart = (part, "Codex \(operation.lowercased())…") }
+                if let part {
+                    let others = operation == "Switching" ? Array(codexParts.dropFirst()) : []
+                    codexParts = [(part, "Codex \(operation.lowercased())…")] + others
+                }
             } else if showProgress, let resetStatusText {
-                codexPart = (.init(logo: "logo-openai", text: resetStatusText, isLow: false), "Codex \(resetStatusText)")
+                codexParts = [(.init(logo: "logo-openai", text: resetStatusText, isLow: false), "Codex \(resetStatusText)")]
             }
-            if let codexPart { parts.append(codexPart) }
+            parts += codexParts
         }
         if preferences.claudeUsageMode != .off {
-            let visibleAccounts = ClaudeUsageImport.Account.allCases.filter {
-                preferences.showsClaudeQuotaInMenuBar($0, active: activeClaudeQuotaAccount)
-            }
+            let visibleAccounts = ClaudeUsageImport.Account.allCases.filter(showsClaudeInMenuBar)
+            let visibleFolders = claudeFolderAccounts.filter { preferences.showsClaudeFolderInMenuBar($0.account.id) }
+            let showsLabels = visibleAccounts.count + visibleFolders.count > 1
             let switchingAccount = showProgress ? pendingClaudeProfile?.account : nil
             let loadingAccount = switchingAccount.flatMap { target in
                 visibleAccounts.first(where: { $0 == target }) ?? visibleAccounts.first(where: { $0 == activeClaudeQuotaAccount }) ?? visibleAccounts.first
@@ -79,6 +71,7 @@ extension AppDelegate {
                                             fiveHour: (quota?.fiveHour?.remainingPercent, quota?.fiveHour?.resetAt),
                                             weekly: (quota?.weekly?.remainingPercent, quota?.weekly?.resetAt))
                     ?? (.init(logo: "logo-claude", text: "", isLow: false), "\(name) quota unavailable")
+                if showsLabels { part.part.account = claudeMenuBarLabel(for: account) }
                 if account == loadingAccount, let switchingAccount {
                     part.part.spinnerFrame = switchAnimationFrame
                     let action = if let request = pendingClaudeProfile, request.loginDeadline != nil { "signing in to" }
@@ -88,8 +81,62 @@ extension AppDelegate {
                 }
                 parts.append(part)
             }
+            for folder in visibleFolders {
+                let quota = folder.currentUsage()
+                let label = preferences.claudeDisplayLabels[folder.account.id].map(preferences.shortLabel)
+                    ?? preferences.defaultLabel(forEmail: folder.account.email)
+                let name = "Claude \(label)"
+                var part = menuBarQuotaPart(provider: name, logo: "logo-claude", mode: preferences.claudeUsageMode,
+                                            fiveHour: (quota?.fiveHour?.remainingPercent, quota?.fiveHour?.resetAt),
+                                            weekly: (quota?.weekly?.remainingPercent, quota?.weekly?.resetAt))
+                    ?? (.init(logo: "logo-claude", text: "", isLow: false), "\(name) quota unavailable")
+                if showsLabels { part.part.account = label }
+                parts.append(part)
+            }
+        }
+        if preferences.showsOpenCodeInMenuBar, let usage = openCode.state.usage?.current(),
+           let part = menuBarQuotaPart(provider: "OpenCode", logo: "logo-opencode", mode: .both,
+                                       fiveHour: (usage.rolling?.remainingPercent, usage.rolling?.resetAt),
+                                       weekly: (usage.weekly?.remainingPercent, usage.weekly?.resetAt)) {
+            parts.append(part)
         }
         return parts
+    }
+
+    private func codexMenuBarParts() -> [(part: MenuBarGlyph.UsagePart, spoken: String)] {
+        let saved = codexUsageCache.snapshots(for: demoMode ? [] : accounts)
+        let visible = menuBarCodexAccounts()
+        let showsLabels = visible.count > 1
+        return visible.compactMap { account in
+            let snapshot = directUsageSnapshotsByEmail[account.email] ?? saved[account.email]
+            let current = snapshot.map(account.applying) ?? account
+            let name = showsLabels ? "Codex \(toolbarLabel(for: account))" : "Codex"
+            var part: (part: MenuBarGlyph.UsagePart, spoken: String)?
+            if current.needsLogin {
+                part = (.init(logo: "logo-openai", text: "Sign in", isLow: true), "\(name) needs a fresh sign-in")
+            } else {
+                part = menuBarQuotaPart(provider: name, logo: "logo-openai",
+                                        mode: current.hasFiveHourLimit ? preferences.usageMode : .weekly,
+                                        fiveHour: (current.fiveHourRemaining, snapshot?.fiveHour.resetAt),
+                                        weekly: (current.weeklyRemaining, snapshot?.weekly.resetAt))
+                if part == nil, showsLabels {
+                    part = (.init(logo: "logo-openai", text: remainingPercentText(nil), isLow: false), "\(name) quota unavailable")
+                }
+            }
+            if showsLabels { part?.part.account = toolbarLabel(for: account) }
+            return part
+        }
+    }
+
+    private func claudeMenuBarLabel(for account: ClaudeUsageImport.Account) -> String {
+        let profile = account == activeClaudeQuotaAccount ? claude.active : preferences.savedClaudeProfile(for: account)
+        return preferences.shortLabel(profile.flatMap { preferences.claudeDisplayLabels[$0.id] } ?? String(account.rawValue.prefix(1)))
+    }
+
+    func showsClaudeInMenuBar(_ account: ClaudeUsageImport.Account) -> Bool {
+        let isKnown = account == activeClaudeQuotaAccount || claudeQuota(for: account) != nil
+            || preferences.savedClaudeProfile(for: account) != nil
+        return preferences.showsClaudeQuotaInMenuBar(account, isKnown: isKnown)
     }
 
     private func menuBarQuotaPart(provider: String, logo: String, mode: UsageDisplayMode,
@@ -116,7 +163,7 @@ extension AppDelegate {
         let parts = menuBarUsageParts().map { part, spoken in
             let lines = part.lines?.map { $0.joined(separator: ",") }.joined(separator: ";") ?? ""
             let spinner = part.spinnerFrame.map { String($0 % 12) } ?? "-"
-            return "\(part.logo)|\(part.text)|\(part.isLow)|\(part.reset ?? "")|\(lines)|\(spinner)|\(spoken)"
+            return "\(part.logo)|\(part.account ?? "")|\(part.text)|\(part.isLow)|\(part.reset ?? "")|\(lines)|\(spinner)|\(spoken)"
         }
         return parts.joined(separator: "||") + "|\(preferences.toolbarDisplayStyle.rawValue)"
     }
@@ -138,12 +185,10 @@ extension AppDelegate {
         }
     }
 
-    func toolbarStatusAccounts() -> [CodexAccount] {
-        let sortedAccounts = toolbarAccounts()
-        if let active = sortedAccounts.first(where: { $0.isActive }) {
-            return [active]
-        }
-        return sortedAccounts.prefix(1).map { $0 }
+    /// The active account comes first, so its position tells it apart.
+    func menuBarCodexAccounts() -> [CodexAccount] {
+        let visible = toolbarAccounts().filter { preferences.showsCodexQuotaInMenuBar($0.email) }
+        return visible.filter(\.isActive) + visible.filter { !$0.isActive }
     }
 
     func toolbarSortPriority(for account: CodexAccount) -> Int {
@@ -152,7 +197,7 @@ extension AppDelegate {
 
     func toolbarLabel(for account: CodexAccount) -> String {
         if let custom = preferences.customLabel(forEmail: account.email), !custom.isEmpty {
-            return preferences.limitedLabel(custom).uppercased()
+            return preferences.shortLabel(custom)
         }
         return preferences.defaultLabel(forEmail: account.email)
     }

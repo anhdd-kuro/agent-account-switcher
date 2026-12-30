@@ -27,11 +27,17 @@ struct AccountPanelState: Equatable {
     let activeRefreshInterval: Int
     let idleRefreshInterval: Int
     let accountLabels: [String: String]
+    var codexAliases: [String: String] = [:]
     let claudeDisplayLabels: [String: String]
     let cursorDisplayLabel: String?
     let claude: ClaudePanelState
     let codexUsageByEmail: [String: DirectUsageSnapshot]
     let cursor: CursorUsageState
+    var openCode = OpenCodeUsageState()
+    var showsOpenCodeInMenuBar = false
+    var configFolderCounts: [ConfigFolders.Provider: Int] = [:]
+    let menuBarCodexEmails: Set<String>
+    let menuBarClaudeAccounts: Set<ClaudeUsageImport.Account>
     let menuBarPreview: [MenuBarGlyph.UsagePart]
     let analytics: AnalyticsPanelState
     let toastOnReset: Bool
@@ -60,6 +66,8 @@ struct AccountPanelActions {
     let refresh: () -> Void
     let editAccountLabel: (String, NSView) -> Void
     let editCursorLabel: (NSView) -> Void
+    let setCodexInMenuBar: (String, Bool) -> Void
+    let setOpenCodeInMenuBar: (Bool) -> Void
     let showResetCredits: () -> Void
     let redeemResetCredit: (String, String) -> Void
     let selectRouteBProfile: (String) -> Void
@@ -86,6 +94,8 @@ struct ClaudePanelState: Equatable {
     var isSigningIn = false
     var profiles: [ClaudeUsageImport.Account: ClaudeAccountSummary] = [:]
     var terminalProfileLinked = false
+    var folders: [ClaudeFolderAccount] = []
+    var menuBarFolderIDs: Set<String> = []
 
     var active: ClaudeAccountSummary? { accounts.first }
     var activeUsageAccount: ClaudeUsageImport.Account? {
@@ -97,6 +107,8 @@ struct ClaudePanelActions {
     let signIn: (String?) -> Void
     let editAccountLabel: (String, NSView) -> Void
     let switchProfile: (ClaudeUsageImport.Account) -> Void
+    let setInMenuBar: (ClaudeUsageImport.Account, Bool) -> Void
+    let setFolderInMenuBar: (String, Bool) -> Void
 }
 
 struct AnalyticsPanelState: Equatable {

@@ -132,7 +132,7 @@ struct AnalyticsPanelBuilder {
         switch share.source {
         case .codex: (name, logoName) = ("Codex", "logo-openai")
         case .claude: (name, logoName) = ("Claude", "logo-claude")
-        case .cursor: (name, logoName) = ("Cursor", "logo-cursor")
+        case .cursor: (name, logoName) = ("Grok Build", "logo-cursor")
         }
         let logoColor = share.source == .claude ? MenuBarGlyph.claudeOrange : (theme.isDark ? .white : theme.primaryText)
         if let image = MenuBarGlyph.logo(logoName, size: 12, color: logoColor) {

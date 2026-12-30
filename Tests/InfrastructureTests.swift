@@ -9,6 +9,8 @@ struct InfrastructureTests {
         testRefreshPolicy()
         try testComputerUsePluginDiscovery()
         testProcessRunner()
+        testAgentSessionEnvironment()
+        try testConfigFolders()
         testLimitResetWatcher()
         testCodexAuthListJSON()
 
@@ -94,6 +96,46 @@ struct InfrastructureTests {
         let found = ComputerUsePluginLocator.latestApp(in: root)
         expect(found?.deletingLastPathComponent().lastPathComponent == "1.2.1", "plugin discovery should use the newest valid numeric version")
         expect(found?.lastPathComponent == "Codex Computer Use.app", "plugin discovery should return the app bundle")
+    }
+
+    private static func testAgentSessionEnvironment() {
+        let inherited = ["CODEX_HOME": "/tmp/work", "CODEX_THREAD_ID": "1", "T3CODE_THREAD_ID": "2", "CLAUDE_CONFIG_DIR": "/tmp/claude",
+                         "CODEX_ACCOUNT_SWITCHER_SHOW_PANEL": "1", "HOME": "/tmp", "PATH": "/bin"]
+        expect(AgentSessionEnvironment.inheritedKeys(in: inherited) == ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_THREAD_ID", "T3CODE_THREAD_ID"],
+               "an agent launch should not redirect the app to the agent's account")
+        expect(AgentSessionEnvironment.inheritedKeys(in: ["CODEX_HOME": "/tmp/custom", "HOME": "/tmp"]).isEmpty,
+               "a deliberate CODEX_HOME outside an agent session should be kept")
+        setenv("CODEX_THREAD_ID", "1", 1)
+        setenv("CODEX_HOME", "/tmp/work", 1)
+        AgentSessionEnvironment.clear()
+        expect(ProcessInfo.processInfo.environment["CODEX_HOME"] == nil, "clearing should affect later environment reads")
+    }
+
+    private static func testConfigFolders() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: home) }
+        for name in [".codex", ".codex_work", ".codex-01", ".codex-other", ".claude-personal", "custom"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try Data().write(to: home.appendingPathComponent(".codex-02"))
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".codex-personal"), withDestinationURL: home.appendingPathComponent(".codex"))
+        func names(_ provider: ConfigFolders.Provider, manual: [URL] = []) -> [String] {
+            ConfigFolders.all(provider, manual: manual, excluding: [home.appendingPathComponent(".codex")], home: home).map(\.lastPathComponent)
+        }
+        expect(names(.codex) == [".codex_work", ".codex-01"], "only usual folder names load, without files or links to the default home")
+        expect(names(.claude) == [".claude-personal"], "each provider has its own prefix")
+        let custom = ConfigFolders.expand("~/custom", home: home)!
+        expect(names(.codex, manual: [custom, home.appendingPathComponent(".codex_work"), home.appendingPathComponent("missing")])
+            == [".codex_work", ".codex-01", "custom"], "manual folders are added once and must exist")
+        expect(ConfigFolders.expand("relative/path") == nil && ConfigFolders.expand("") == nil, "config folders need a full path")
+
+        let suite = "ConfigFolderTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.setConfigFolders([custom], for: .codex)
+        expect(preferences.configFolders(.codex) == [custom] && preferences.configFolders(.claude).isEmpty, "manual folders are saved per provider")
+        expect(!preferences.showsOpenCodeInMenuBar, "OpenCode stays off the menu bar until enabled")
     }
 
     private static func testProcessRunner() {
