@@ -1,5 +1,16 @@
 import Foundation
 
+struct ClaudeUsageReading: Codable, Equatable {
+    struct Quota: Codable, Equatable {
+        let remainingPercent: Int
+        let resetAt: Date?
+    }
+
+    let fiveHour: Quota?
+    let weekly: Quota?
+    let observedAt: Date
+}
+
 struct ClaudeAccountSummary: Codable, Equatable {
     let id: String
     let title: String

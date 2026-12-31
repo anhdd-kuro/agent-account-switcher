@@ -100,6 +100,21 @@ extension AppDelegate {
                                        weekly: (usage.weekly?.remainingPercent, usage.weekly?.resetAt)) {
             parts.append(part)
         }
+        let visibleAntigravity = antigravity.state.current().accounts.compactMap { account -> (AntigravityAccount, AntigravityQuotaGroup)? in
+            guard preferences.showsAntigravityInMenuBar(id: account.id), let group = account.usage?.primaryGroup else { return nil }
+            return (account, group)
+        }
+        let showsAntigravityLabels = visibleAntigravity.count > 1
+        for (account, group) in visibleAntigravity {
+            let label = preferences.antigravityDisplayLabels[account.id].map(preferences.shortLabel) ?? account.menuBarBadge
+            let name = showsAntigravityLabels ? "Antigravity \(label)" : "Antigravity"
+            if var part = menuBarQuotaPart(provider: name, logo: "logo-antigravity", mode: .both,
+                                           fiveHour: (group.fiveHour?.remainingPercent, group.fiveHour?.resetAt),
+                                           weekly: (group.weekly?.remainingPercent, group.weekly?.resetAt)) {
+                if showsAntigravityLabels { part.part.account = label }
+                parts.append(part)
+            }
+        }
         return parts
     }
 

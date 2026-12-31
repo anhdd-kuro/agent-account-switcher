@@ -88,6 +88,30 @@ enum ProcessRunner {
     }
 }
 
+extension Array {
+    /// Runs blocking work side by side and keeps the input order. The limit bounds how many CLIs start at once.
+    func concurrentMap<Result>(limit: Int, _ transform: (Element) -> Result) -> [Result] {
+        guard count > 1, limit > 1 else { return map(transform) }
+        let lock = NSLock()
+        var next = 0
+        var results = [Result?](repeating: nil, count: count)
+        DispatchQueue.concurrentPerform(iterations: Swift.min(limit, count)) { _ in
+            while true {
+                lock.lock()
+                let index = next
+                next += 1
+                lock.unlock()
+                guard index < count else { return }
+                let result = transform(self[index])
+                lock.lock()
+                results[index] = result
+                lock.unlock()
+            }
+        }
+        return results.compactMap { $0 }
+    }
+}
+
 enum AgentSessionEnvironment {
     // `open` passes the caller's environment to the app. When a coding agent launches it,
     // the agent's CODEX_HOME would point the app at that agent's account.

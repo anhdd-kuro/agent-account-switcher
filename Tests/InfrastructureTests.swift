@@ -11,6 +11,7 @@ struct InfrastructureTests {
         testProcessRunner()
         testAgentSessionEnvironment()
         try testConfigFolders()
+        testConcurrentMap()
         testLimitResetWatcher()
         testCodexAuthListJSON()
 
@@ -114,7 +115,7 @@ struct InfrastructureTests {
     private static func testConfigFolders() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: home) }
-        for name in [".codex", ".codex_work", ".codex-01", ".codex-other", ".claude-personal", "custom"] {
+        for name in [".codex", ".codex_work", ".codex-01", ".codex-other", ".claude-personal", ".gemini", ".gemini-work", ".gemini_02", "custom"] {
             try FileManager.default.createDirectory(at: home.appendingPathComponent(name), withIntermediateDirectories: true)
         }
         try Data().write(to: home.appendingPathComponent(".codex-02"))
@@ -124,6 +125,8 @@ struct InfrastructureTests {
         }
         expect(names(.codex) == [".codex_work", ".codex-01"], "only usual folder names load, without files or links to the default home")
         expect(names(.claude) == [".claude-personal"], "each provider has its own prefix")
+        expect(ConfigFolders.all(.antigravity, manual: [], excluding: [home.appendingPathComponent(".gemini")], home: home).map(\.lastPathComponent)
+               == [".gemini-work", ".gemini_02"], "antigravity discovers .gemini profile folders")
         let custom = ConfigFolders.expand("~/custom", home: home)!
         expect(names(.codex, manual: [custom, home.appendingPathComponent(".codex_work"), home.appendingPathComponent("missing")])
             == [".codex_work", ".codex-01", "custom"], "manual folders are added once and must exist")
@@ -136,6 +139,33 @@ struct InfrastructureTests {
         preferences.setConfigFolders([custom], for: .codex)
         expect(preferences.configFolders(.codex) == [custom] && preferences.configFolders(.claude).isEmpty, "manual folders are saved per provider")
         expect(!preferences.showsOpenCodeInMenuBar, "OpenCode stays off the menu bar until enabled")
+        expect(!preferences.showsAntigravityInMenuBar(id: "default"), "Antigravity stays off the menu bar until enabled")
+        preferences.setAntigravityInMenuBar(true, for: "default")
+        expect(preferences.showsAntigravityInMenuBar(id: "default"), "Antigravity menu bar toggle persists per profile")
+    }
+
+    private static func testConcurrentMap() {
+        // Each of the first two items waits for the other, so running them in turn would time out.
+        let arrived = [DispatchSemaphore(value: 0), DispatchSemaphore(value: 0)]
+        let met = [0, 1].concurrentMap(limit: RefreshPolicy.quotaLimit) { index -> Bool in
+            arrived[index].signal()
+            return arrived[1 - index].wait(timeout: .now() + 20) == .success
+        }
+        expect(met == [true, true], "blocking work should overlap")
+
+        let lock = NSLock()
+        let limit = RefreshPolicy.savedQuotaLimit(refreshingActive: true)
+        expect(limit == 3 && RefreshPolicy.savedQuotaLimit(refreshingActive: false) == 4, "reserve a slot only for scheduled active reads")
+        var running = 1 // Active account is still reading.
+        var peak = 0
+        let values = Array(0..<12).concurrentMap(limit: limit) { value -> Int in
+            lock.lock(); running += 1; peak = max(peak, running); lock.unlock()
+            usleep(2_000)
+            lock.lock(); running -= 1; lock.unlock()
+            return value * 2
+        }
+        expect(values == (0..<12).map { $0 * 2 } && peak <= 4, "results keep their order and the limit holds")
+        expect([Int]().concurrentMap(limit: RefreshPolicy.quotaLimit) { $0 }.isEmpty, "an empty list needs no work")
     }
 
     private static func testProcessRunner() {

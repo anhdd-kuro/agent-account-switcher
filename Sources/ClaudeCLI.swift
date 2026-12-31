@@ -64,12 +64,15 @@ enum ClaudeCLI {
         return parsed
     }
 
+    private static let minimumQuotaVersion = [2, 1, 332]
+    static let quotaVersionRequirement = "Claude Code \(minimumQuotaVersion.map(String.init).joined(separator: ".")) or later is required to refresh quotas."
+
     static func canReadQuota(using executable: String) -> Bool {
         let result = ProcessRunner.run(executable, ["--version"], environment: cliEnvironment(executable: executable), timeout: 5)
         guard result.status == 0, let version = result.output.split(whereSeparator: \.isWhitespace).first else { return false }
         let components = version.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
         guard components.count == 3 else { return false }
-        return !components.lexicographicallyPrecedes([2, 1, 332])
+        return !components.lexicographicallyPrecedes(minimumQuotaVersion)
     }
 
     static func readQuota(using executable: String, account: ClaudeUsageImport.Account, directory: URL,

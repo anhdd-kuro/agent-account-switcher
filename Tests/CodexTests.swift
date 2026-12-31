@@ -293,6 +293,10 @@ struct CodexTests {
         let unlisted = CodexFolderReading.unlisted([(folder, folderReading), (root, folderReading)], in: [active])
         expect(unlisted.count == 1 && unlisted[0].configFolder == folder && !unlisted[0].isActive, "an unlisted folder account appears once")
         expect(unlisted[0].applying(folderReading.usage!).configFolder == folder, "applying usage keeps the folder")
+        let secondFolder = root.appendingPathComponent("second/.codex-work", isDirectory: true)
+        try FileManager.default.createDirectory(at: secondFolder, withIntermediateDirectories: true)
+        expect(folderClient.folderUsage([folder, secondFolder, root]).filter { if case .success = $0.value { return true } else { return false } }
+            .keys.sorted { $0.path < $1.path } == [folder, secondFolder].sorted { $0.path < $1.path }, "each folder keeps its own result")
         let emptyFolder = try client(named: "folder-signed-out", script: [initialization,
             #"printf '%s\n' '{"id":1,"result":{"account":null}}'"#].joined(separator: "\n"))
         if case .signedOut? = emptyFolder.folderUsage([folder])[folder] {} else { fatalError("A signed-out folder must be recognised") }

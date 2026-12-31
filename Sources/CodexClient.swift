@@ -36,14 +36,6 @@ final class CodexClient {
         self.defaults = defaults
     }
 
-    static func verifiedActiveEmail(in accounts: [CodexAccount]) -> String? {
-        let active = accounts.filter(\.isActive)
-        guard active.count == 1, let email = active.first?.email, !email.isEmpty else { return nil }
-        // App Server identifies ChatGPT accounts by email, without a workspace ID.
-        guard accounts.filter({ $0.email.caseInsensitiveCompare(email) == .orderedSame }).count == 1 else { return nil }
-        return email
-    }
-
     func fetchStatus(for accounts: [CodexAccount]) async -> (
         usage: [String: DirectUsageSnapshot], resets: [String: ResetCreditsSnapshot], usageError: String?
     ) {
@@ -54,7 +46,7 @@ final class CodexClient {
                 ? identityError
                 : "Switch to this account to check reset credits.")
         }
-        guard let email = Self.verifiedActiveEmail(in: accounts) else { return ([:], resets, identityError) }
+        guard let email = CodexAccount.verifiedActiveEmail(in: accounts) else { return ([:], resets, identityError) }
         let status = await fetchVerifiedStatus(email: email)
         let usage: [String: DirectUsageSnapshot]
         let usageError: String?
@@ -79,8 +71,7 @@ final class CodexClient {
             do {
                 let server = try self.connect()
                 let planType = try server.verify(email: email)
-                let result = try server.request("account/rateLimits/read")
-                return Self.parseStatus(result, planType: planType)
+                return try server.readStatus(planType: planType)
             } catch {
                 return (.failure(error.localizedDescription), self.resetError(error))
             }
@@ -88,28 +79,25 @@ final class CodexClient {
     }
 
     /// Each folder is its own Codex home, so the official CLI manages that sign-in as usual.
-    func folderUsage(_ folders: [URL]) -> [URL: CodexFolderResult] {
-        var results: [URL: CodexFolderResult] = [:]
-        for folder in folders {
+    func folderUsage(_ folders: [URL], limit: Int = RefreshPolicy.quotaLimit) -> [URL: CodexFolderResult] {
+        let results = folders.concurrentMap(limit: limit) { folder -> (URL, CodexFolderResult) in
             do {
-                let server = try connect(codexHome: folder)
+                let server = try self.connect(codexHome: folder)
                 let identity = try server.identity()
-                let result = try server.request("account/rateLimits/read")
-                guard case .success(let usage) = Self.parseStatus(result, planType: identity.planType).usage else {
-                    results[folder] = .success(CodexFolderReading(email: identity.email, planType: identity.planType, usage: nil))
-                    continue
+                guard case .success(let usage) = try server.readStatus(planType: identity.planType).usage else {
+                    return (folder, .success(CodexFolderReading(email: identity.email, planType: identity.planType, usage: nil)))
                 }
-                results[folder] = .success(CodexFolderReading(email: identity.email, planType: usage.planType ?? identity.planType, usage: usage))
+                return (folder, .success(CodexFolderReading(email: identity.email, planType: usage.planType ?? identity.planType, usage: usage)))
             } catch {
-                results[folder] = (error as? CodexAppServerError) == .loginRequired ? .signedOut : .failure
+                return (folder, (error as? CodexAppServerError) == .loginRequired ? .signedOut : .failure)
             }
         }
-        return results
+        return Dictionary(results, uniquingKeysWith: { first, _ in first })
     }
 
     // Manual Refresh and the slower automatic saved-account read supply a listing.
     // Never switch the shared login, refresh its credentials, or publish inactive reset credits.
-    func savedUsage(listing: String, skipping known: Set<String> = [], export: (URL) -> Bool) -> [String: DirectUsageSnapshot] {
+    func savedUsage(listing: String, skipping known: Set<String> = [], limit: Int = RefreshPolicy.quotaLimit, export: (URL) -> Bool) -> [String: DirectUsageSnapshot] {
         guard let rows = CodexAuthListJSON.parse(listing) else { return [:] }
         let grouped = Dictionary(grouping: rows) { $0.email.lowercased() }
         let candidates = rows.filter { !$0.isActive && grouped[$0.email.lowercased()]?.count == 1 && $0.accountKey?.isEmpty == false && !known.contains($0.email.lowercased()) }
@@ -128,22 +116,19 @@ final class CodexClient {
                 return (row.email, data)
             }
             try files.removeItem(at: exports)
-            var usage: [String: DirectUsageSnapshot] = [:]
-            for (email, login) in logins {
+            let usage = logins.concurrentMap(limit: limit) { email, login -> (String, DirectUsageSnapshot)? in
                 do {
                     let home = root.appendingPathComponent(UUID().uuidString)
                     try files.createDirectory(at: home, withIntermediateDirectories: false, attributes: permissions)
                     defer { try? files.removeItem(at: home) }
                     try login.write(to: home.appendingPathComponent("auth.json"), options: .withoutOverwriting)
-                    let server = try connect(home: home)
+                    let server = try self.connect(home: home)
                     let plan = try server.verify(email: email)
-                    let result = try server.request("account/rateLimits/read")
-                    if case .success(let snapshot) = Self.parseStatus(result, planType: plan).usage {
-                        usage[email] = snapshot
-                    }
-                } catch { continue }
+                    guard case .success(let snapshot) = try server.readStatus(planType: plan).usage else { return nil }
+                    return (email, snapshot)
+                } catch { return nil }
             }
-            return usage
+            return Dictionary(usage.compactMap { $0 }, uniquingKeysWith: { first, _ in first })
         } catch { return [:] }
     }
 
@@ -187,7 +172,7 @@ final class CodexClient {
             do {
                 let server = try self.connect()
                 let planType = try server.verify(email: email)
-                let before = Self.parseStatus(try server.request("account/rateLimits/read"), planType: planType)
+                let before = try server.readStatus(planType: planType)
                 guard case .success(let creditSnapshot) = before.resets,
                       creditSnapshot.availableCredits.contains(where: { $0.id == creditID && ($0.expiresAt ?? .distantFuture) > Date() }),
                       creditSnapshot.displayCount != 0 else {
@@ -419,6 +404,10 @@ private final class CodexAppServerSession {
             }
         }
         try? output.fileHandleForReading.close()
+    }
+
+    func readStatus(planType: String?) throws -> CodexClient.Status {
+        CodexClient.parseStatus(try request("account/rateLimits/read"), planType: planType)
     }
 
     func verify(email: String) throws -> String? {

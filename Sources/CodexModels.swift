@@ -15,6 +15,14 @@ struct CodexAccount: Equatable {
     /// Set for a sign-in read from an extra config folder, which codex-auth cannot switch to.
     var configFolder: URL? = nil
 
+    static func verifiedActiveEmail(in accounts: [CodexAccount]) -> String? {
+        let active = accounts.filter(\.isActive)
+        guard active.count == 1, let email = active.first?.email, !email.isEmpty else { return nil }
+        // App Server identifies ChatGPT accounts by email, without a workspace ID.
+        guard accounts.filter({ $0.email.caseInsensitiveCompare(email) == .orderedSame }).count == 1 else { return nil }
+        return email
+    }
+
     /// Pro plans and Business premium (prolite) seats only have a weekly limit; their 5-hour figure is a placeholder.
     var hasFiveHourLimit: Bool { Self.hasFiveHourLimit(plan: plan, planType: planType) }
 
@@ -144,25 +152,6 @@ enum ResetCreditRedemptionResult {
 enum DirectUsageFetchResult {
     case success(DirectUsageSnapshot)
     case failure(String)
-}
-
-extension CodexAccount {
-    func applying(_ usage: DirectUsageSnapshot) -> CodexAccount {
-        let hasFiveHourLimit = CodexAccount.hasFiveHourLimit(plan: self.plan, planType: usage.planType ?? self.planType)
-        return CodexAccount(
-            selector: self.selector,
-            email: self.email,
-            plan: self.plan,
-            fiveHourUsage: hasFiveHourLimit && usage.fiveHourReported ? CodexUsageText.direct(usage.fiveHour, weekly: false) : "-",
-            weeklyUsage: usage.weeklyReported ? CodexUsageText.direct(usage.weekly, weekly: true) : "-",
-            fiveHourRemaining: hasFiveHourLimit && usage.fiveHourReported ? usage.fiveHour.remainingPercent : nil,
-            weeklyRemaining: usage.weeklyReported ? usage.weekly.remainingPercent : nil,
-            lastActivity: self.lastActivity,
-            isActive: self.isActive,
-            planType: usage.planType ?? self.planType,
-            configFolder: self.configFolder
-        )
-    }
 }
 
 enum CodexAccountOrdering {

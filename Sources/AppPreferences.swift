@@ -162,6 +162,25 @@ final class AppPreferences {
         set { defaults.set(newValue, forKey: "openCodeMenuBarQuota") }
     }
 
+    var antigravityDisplayLabels: [String: String] {
+        get { defaults.dictionary(forKey: "antigravityDisplayLabels") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "antigravityDisplayLabels") }
+    }
+
+    func showsAntigravityInMenuBar(id: String) -> Bool {
+        menuBarAntigravityIDs.contains(id)
+    }
+
+    func setAntigravityInMenuBar(_ shows: Bool, for id: String) {
+        var ids = menuBarAntigravityIDs
+        if shows { ids.insert(id) } else { ids.remove(id) }
+        defaults.set(ids.sorted(), forKey: "antigravityMenuBarAccounts")
+    }
+
+    var menuBarAntigravityIDs: Set<String> {
+        Set(defaults.stringArray(forKey: "antigravityMenuBarAccounts") ?? [])
+    }
+
     /// Folders the user added; the usual names are found without being saved.
     func configFolders(_ provider: ConfigFolders.Provider) -> [URL] {
         (defaults.stringArray(forKey: "configFolders.\(provider.rawValue)") ?? []).compactMap { ConfigFolders.expand($0) }

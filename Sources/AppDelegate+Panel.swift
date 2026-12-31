@@ -153,6 +153,9 @@ extension AppDelegate {
             cursor: cursor.state,
             openCode: OpenCodeUsageState(isInstalled: openCode.state.isInstalled, usage: openCode.state.usage?.current(), error: openCode.state.error),
             showsOpenCodeInMenuBar: preferences.showsOpenCodeInMenuBar,
+            antigravity: antigravity.state.current(),
+            antigravityDisplayLabels: preferences.antigravityDisplayLabels,
+            menuBarAntigravityIDs: preferences.menuBarAntigravityIDs,
             configFolderCounts: Dictionary(uniqueKeysWithValues: ConfigFolders.Provider.allCases.map { ($0, configFolders($0).count) }),
             menuBarCodexEmails: Set(menuBarCodexAccounts().map(\.email)),
             menuBarClaudeAccounts: Set(ClaudeUsageImport.Account.allCases.filter(showsClaudeInMenuBar)),
@@ -175,6 +178,11 @@ extension AppDelegate {
             },
             setOpenCodeInMenuBar: { [weak self] in
                 self?.preferences.showsOpenCodeInMenuBar = $0
+                self?.refreshUI()
+            },
+            editAntigravityLabel: { [weak self] in self?.showAntigravityLabelEditor(id: $0, from: $1) },
+            setAntigravityInMenuBar: { [weak self] in
+                self?.preferences.setAntigravityInMenuBar($1, for: $0)
                 self?.refreshUI()
             },
             showResetCredits: { [weak self] in self?.showResetCreditsPanel() },

@@ -7,10 +7,10 @@ SOURCES=()
 for source in "$ROOT_DIR"/Sources/*Panel*.swift; do
   [[ "$(basename "$source")" == AppDelegate* ]] || SOURCES+=("$source")
 done
-for name in Models AppPreferences ConfigFolders OpenCodeModels CodexModels CodexUsageText UsageDateFormatters ClaudeModels ClaudeStatusline ClaudeUsageImport CursorModels AnalyticsModels AnalyticsSupport; do
+for name in Models AppPreferences ConfigFolders OpenCodeModels AntigravityModels CodexModels CodexUsageText UsageDateFormatters ClaudeModels ClaudeStatusline ClaudeUsageImport CursorModels AnalyticsModels AnalyticsUsage; do
   SOURCES+=("$ROOT_DIR/Sources/$name.swift")
 done
 /usr/bin/xcrun swiftc "${SOURCES[@]}" "$ROOT_DIR/Tests/PanelRendering.swift" \
   -target arm64-apple-macosx14.0 -framework AppKit -framework UserNotifications -o "$RENDER_BUILD_DIR/PanelRendering"
-cp "$ROOT_DIR"/Sources/logo-*.svg "$RENDER_BUILD_DIR/"
+cp "$ROOT_DIR"/Sources/logo-*.svg "$ROOT_DIR/Sources/logo-antigravity-color.png" "$RENDER_BUILD_DIR/"
 "$RENDER_BUILD_DIR/PanelRendering" "${1:-$ROOT_DIR/build/panel-render}"

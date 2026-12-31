@@ -634,7 +634,7 @@ final class UsageBarRowView: NSView {
     private let color: NSColor
     private let theme: PanelTheme
 
-    init(frame: NSRect, label: String, percent: Int?, reset: String, color: NSColor, theme: PanelTheme) {
+    init(frame: NSRect, label: String, percent: Int?, reset: String, color: NSColor, theme: PanelTheme, accessibilityTitle: String? = nil) {
         self.label = label
         self.percent = percent.map { max(0, min(100, $0)) }
         self.reset = reset
@@ -643,7 +643,8 @@ final class UsageBarRowView: NSView {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel("\(label) \(self.percent.map { "\($0)%" } ?? "unknown") left, resets in \(reset)")
+        let spokenLabel = accessibilityTitle ?? label
+        setAccessibilityLabel("\(spokenLabel) \(self.percent.map { "\($0)%" } ?? "unknown") left, resets in \(reset)")
     }
 
     required init?(coder: NSCoder) {
@@ -723,9 +724,25 @@ final class StackedBarView: NSView {
 
 enum MenuBarGlyph {
     static func logo(_ name: String, size: CGFloat, color: NSColor = .labelColor) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "svg"),
-              let source = NSImage(contentsOf: url) else { return nil }
+        func image(_ resource: String, ext: String = "svg") -> NSImage? {
+            Bundle.main.url(forResource: resource, withExtension: ext).flatMap(NSImage.init(contentsOf:))
+        }
+        // Keep Antigravity's official gradient mark; CoreSVG drops its blur filters.
+        if name == "logo-antigravity", let fullColor = image("logo-antigravity-color", ext: "png") {
+            return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+                fullColor.draw(in: rect)
+                return true
+            }
+        }
+        guard let source = image(name) else { return nil }
+        let light = name == "logo-opencode" ? image("logo-opencode-light") : nil
         return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            // Resolve dynamic menu bar colors at draw time. Keep both tones of the OpenCode mark.
+            if let light {
+                let darkText = (color.usingColorSpace(.sRGB)?.brightnessComponent ?? 1) < 0.5
+                (darkText ? light : source).draw(in: rect)
+                return true
+            }
             source.draw(in: rect)
             color.set()
             rect.fill(using: .sourceAtop)

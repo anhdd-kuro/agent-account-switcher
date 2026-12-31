@@ -11,8 +11,17 @@ extension AppDelegate {
 
     func configFolders(_ provider: ConfigFolders.Provider) -> [URL] {
         guard !demoMode else { return [] }
-        return ConfigFolders.all(provider, manual: preferences.configFolders(provider),
-                                 excluding: provider == .codex ? [defaultCodexHome] : [])
+        let excluding: [URL]
+        switch provider {
+        case .codex: excluding = [defaultCodexHome]
+        case .claude: excluding = []
+        case .antigravity: excluding = [AntigravityCLI.defaultGeminiDirectory()]
+        }
+        return ConfigFolders.all(provider, manual: preferences.configFolders(provider), excluding: excluding)
+    }
+
+    func refreshAntigravity() {
+        antigravity.refresh(folders: configFolders(.antigravity))
     }
 
     /// Folders that neither the active session nor the Personal and Team profiles already cover.
@@ -92,12 +101,18 @@ extension AppDelegate {
         field.setAccessibilityLabel("Config folder")
         field.placeholderString = "~/\(provider.defaultName)-work"
         rows.append(field)
-        showSettingsPopover(from: anchor, title: "\(provider.rawValue.capitalized) config folders", rows: rows,
+        showSettingsPopover(from: anchor, title: "\(provider.displayName) config folders", rows: rows,
                             primary: "Add", cancel: "Close") { [weak self] in
             guard let self else { return nil }
             guard let folder = ConfigFolders.expand(field.stringValue) else { return "Enter a full path or one that starts with ~/." }
             guard ConfigFolders.isDirectory(folder) else { return "This folder does not exist." }
-            let covered = self.configFolders(provider) + (provider == .codex ? [self.defaultCodexHome] : [self.currentClaudeDirectory])
+            let defaultFolder: URL
+            switch provider {
+            case .codex: defaultFolder = self.defaultCodexHome
+            case .claude: defaultFolder = self.currentClaudeDirectory
+            case .antigravity: defaultFolder = AntigravityCLI.defaultGeminiDirectory()
+            }
+            let covered = self.configFolders(provider) + [defaultFolder]
             guard !covered.map(ConfigFolders.identity).contains(ConfigFolders.identity(folder)) else { return "This folder is already loaded." }
             self.preferences.setConfigFolders(self.preferences.configFolders(provider) + [folder], for: provider)
             self.reloadConfigFolders(provider)
@@ -109,6 +124,7 @@ extension AppDelegate {
         switch provider {
         case .codex: refreshAccounts(force: true, includeSavedQuota: true)
         case .claude: refreshClaudeQuotas(force: true)
+        case .antigravity: refreshAntigravity()
         }
         refreshUI()
     }

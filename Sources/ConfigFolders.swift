@@ -1,12 +1,14 @@
 import Foundation
 
-/// Finds the CLI config folders that hold additional Codex and Claude Code sign-ins.
+/// Finds the CLI config folders that hold additional Codex, Claude Code, and Antigravity sign-ins.
 enum ConfigFolders {
     enum Provider: String, CaseIterable {
         case codex
         case claude
+        case antigravity
 
-        var defaultName: String { ".\(rawValue)" }
+        var defaultName: String { self == .antigravity ? ".gemini" : ".\(rawValue)" }
+        var displayName: String { self == .antigravity ? "Antigravity" : rawValue.capitalized }
     }
 
     static let suffixes = ["work", "personal", "01", "02"]

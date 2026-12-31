@@ -17,12 +17,13 @@ struct PanelRendering {
         var codexMenuBar: (String, Bool)?
         var claudeMenuBar: (ClaudeUsageImport.Account, Bool)?
         var openCodeMenuBar: Bool?
+        var antigravityMenuBar: (String, Bool)?
         var folderMenuBar: (String, Bool)?
         var settingsAction: SettingsPanelAction?
         var settingsAnchor: NSView?
         let actions = AccountPanelActions(
             switchAccount: { switched = $0 }, logoutAccount: { _, _ in }, refresh: {},
-            editAccountLabel: { email, _ in editedCodex = email }, editCursorLabel: { _ in editedCursor = true }, setCodexInMenuBar: { codexMenuBar = ($0, $1) }, setOpenCodeInMenuBar: { openCodeMenuBar = $0 }, showResetCredits: {}, redeemResetCredit: { _, _ in },
+            editAccountLabel: { email, _ in editedCodex = email }, editCursorLabel: { _ in editedCursor = true }, setCodexInMenuBar: { codexMenuBar = ($0, $1) }, setOpenCodeInMenuBar: { openCodeMenuBar = $0 }, editAntigravityLabel: { _, _ in }, setAntigravityInMenuBar: { antigravityMenuBar = ($0, $1) }, showResetCredits: {}, redeemResetCredit: { _, _ in },
             selectRouteBProfile: { _ in }, settingsAction: { settingsAction = $0; settingsAnchor = $1 },
             panelInteractionEnded: {}, close: {},
             claude: ClaudePanelActions(signIn: { _ in }, editAccountLabel: { id, _ in editedClaude = id }, switchProfile: { switchedClaude = $0 }, setInMenuBar: { claudeMenuBar = ($0, $1) }, setFolderInMenuBar: { folderMenuBar = ($0, $1) }),
@@ -94,7 +95,10 @@ struct PanelRendering {
                     let plain = MenuBarGlyph.usageTitle(unlabelled, fontSize: 12.5, compact: false, lowColor: .labelColor)
                     precondition(title.string == plain.string && title.size().width > plain.size().width, "labels sit on the provider logos")
                     for compact in [false, true] {
-                        let bar = MenuBarGlyph.usageTitle(state.menuBarPreview, fontSize: compact ? 11 : 12.5, compact: compact, lowColor: .labelColor)
+                        let parts = state.menuBarPreview + [MenuBarGlyph.UsagePart(logo: "logo-opencode", text: "99%", isLow: false)]
+                        let bar = MenuBarGlyph.usageTitle(parts, fontSize: compact ? 11 : 12.5, compact: compact, lowColor: .labelColor)
+                        precondition(bar.string.filter { $0 == "\u{fffc}" }.count > title.string.filter { $0 == "\u{fffc}" }.count,
+                                     "OpenCode adds a logo attachment")
                         let field = NSTextField(labelWithAttributedString: bar)
                         field.appearance = app.appearance
                         field.drawsBackground = true
@@ -226,12 +230,16 @@ struct PanelRendering {
                     let toggles = elements.compactMap { $0 as? ToggleSwitch }
                     toggles.first { $0.accessibilityLabel() == "Show OpenCode in menu bar" }!.performClick(nil)
                     precondition(openCodeMenuBar == true)
+                    toggles.first { $0.accessibilityLabel() == "Show Antigravity in menu bar" }!.performClick(nil)
+                    precondition(antigravityMenuBar! == ("default", true))
                     toggles.first { $0.accessibilityLabel() == "Show Claude folder@example.com in menu bar" }!.performClick(nil)
                     precondition(folderMenuBar! == ("demo-folder", false))
                     precondition(toggles.contains { $0.accessibilityLabel() == "Show Codex work@example.com in menu bar" })
                     precondition(!elements.compactMap { $0 as? TileView }.contains { $0.accessibilityLabel() == "Switch to work@example.com" },
                                  "codex-auth cannot switch to a folder account")
                     precondition(elements.compactMap { $0 as? UsageBarRowView }.contains { $0.accessibilityLabel()?.hasPrefix("30d 99% left") == true })
+                    precondition(elements.compactMap { $0 as? UsageBarRowView }.contains { $0.accessibilityLabel()?.hasPrefix("Gemini 5h 88% left") == true })
+                    precondition(elements.compactMap { $0 as? UsageBarRowView }.contains { $0.accessibilityLabel()?.hasPrefix("Claude & GPT 5h 95% left") == true })
                 }
                 if name == "resets-folders" {
                     precondition(!descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "work@example.com" })
@@ -241,8 +249,9 @@ struct PanelRendering {
                     precondition(elements.compactMap { $0 as? NSButton }.filter { $0.attributedTitle.string == "Log Out" }.count == 2)
                     let rows = elements.compactMap { $0 as? TileView }.filter { $0.accessibilityLabel() == "Config folders" }
                     settingsAction = nil
-                    precondition(rows.count == 2 && rows[0].accessibilityPerformPress() && settingsAction == .codexConfigFolders)
+                    precondition(rows.count == 3 && rows[0].accessibilityPerformPress() && settingsAction == .codexConfigFolders)
                     precondition(rows[1].accessibilityPerformPress() && settingsAction == .claudeConfigFolders)
+                    precondition(rows[2].accessibilityPerformPress() && settingsAction == .antigravityConfigFolders)
                     settingsAnchor = nil
                     if let scroll = elements.compactMap({ $0 as? NSScrollView }).first {
                         scroll.contentView.scroll(to: NSPoint(x: 0, y: 560))
@@ -432,7 +441,15 @@ struct PanelRendering {
             cursor: CursorUsageState(isInstalled: scenario != "empty"),
             openCode: folders ? OpenCodeUsageState(isInstalled: true, usage: OpenCodeUsage(rolling: .init(remainingPercent: 100, resetAt: now.addingTimeInterval(18000)), weekly: .init(remainingPercent: 100, resetAt: now.addingTimeInterval(5 * 86400)), monthly: .init(remainingPercent: 99, resetAt: now.addingTimeInterval(24 * 86400))))
                 : OpenCodeUsageState(isInstalled: scenario == "health-error" || scenario == "team-missing", error: scenario == "team-missing" ? "Start OpenCode to read usage" : nil),
-            configFolderCounts: folders ? [.codex: 2, .claude: 1] : [:],
+            antigravity: folders ? AntigravityUsageState(isInstalled: true, accounts: [
+                AntigravityAccount(id: AntigravityAccount.defaultID, title: "Antigravity", folderPath: nil,
+                                   usage: AntigravityUsage(groups: [
+                                       .init(id: "gemini-models", title: "Gemini", fiveHour: .init(remainingPercent: 88, resetAt: now.addingTimeInterval(12000)), weekly: .init(remainingPercent: 64, resetAt: now.addingTimeInterval(4 * 86400))),
+                                       .init(id: "3p-models", title: "Claude & GPT", fiveHour: .init(remainingPercent: 95, resetAt: now.addingTimeInterval(14000)), weekly: nil)
+                                   ])),
+                AntigravityAccount(id: "/Users/example/.gemini-work", title: "Work", folderPath: "~/.gemini-work", usage: nil, error: "Sign in with agy to read usage")
+            ]) : AntigravityUsageState(),
+            configFolderCounts: folders ? [.codex: 2, .claude: 1, .antigravity: 1] : [:],
             menuBarCodexEmails: Set(codex.map(\.email)), menuBarClaudeAccounts: [.personal, .team],
             menuBarPreview: preview,
             analytics: AnalyticsPanelState(snapshot: scenario == "loading" ? nil : analytics(now: now), status: AnalyticsScanStatus(isScanning: scenario == "loading", processedBytes: 1024, totalBytes: 4096, lastError: scenario == "error" ? "Synthetic read error" : nil), period: .month),

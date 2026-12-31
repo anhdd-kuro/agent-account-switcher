@@ -64,7 +64,7 @@ final class CodexCommands {
         guard login.status == 0 else { return login }
 
         let (after, updated) = listCodexAccounts()
-        guard after.status == 0, let activeEmail = CodexClient.verifiedActiveEmail(in: updated),
+        guard after.status == 0, let activeEmail = CodexAccount.verifiedActiveEmail(in: updated),
               accounts.allSatisfy({ account in updated.contains { $0.email == account.email } }),
               await verify(activeEmail) else {
             return CommandResult(status: 1, output: "Codex signed in, but the local account list could not verify the new login.")
@@ -275,7 +275,7 @@ final class CodexCommands {
         for attempt in 1...3 {
             let (result, parsed) = listCodexAccounts()
             if result.status == 0 {
-                if CodexClient.verifiedActiveEmail(in: parsed)?.caseInsensitiveCompare(expectedEmail) == .orderedSame {
+                if CodexAccount.verifiedActiveEmail(in: parsed)?.caseInsensitiveCompare(expectedEmail) == .orderedSame {
                     return CommandResult(status: 0, output: "active account verified")
                 }
             }

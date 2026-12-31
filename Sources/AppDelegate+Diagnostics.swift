@@ -87,7 +87,8 @@ extension AppDelegate {
             "Claude session check: \(claude.updatedText)",
             "Grok Build: \(cursor.state.isInstalled ? "installed" : "not detected")",
             "OpenCode: \(openCode.state.isInstalled ? (openCode.state.error ?? "ready") : "not detected")",
-            "config folders: \(configFolders(.codex).count) Codex, \(configFolders(.claude).count) Claude",
+            "Antigravity: \(antigravity.state.isInstalled ? "\(antigravity.state.accounts.count) profile(s)" : "not detected")",
+            "config folders: \(configFolders(.codex).count) Codex, \(configFolders(.claude).count) Claude, \(configFolders(.antigravity).count) Antigravity",
             "switch history:"
         ] + (entries.isEmpty ? ["none"] : entries) + [
             "reset history:"

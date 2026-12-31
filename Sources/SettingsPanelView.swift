@@ -63,6 +63,11 @@ extension AccountSwitcherPanelView {
         claudeRows.append(navRow("Usage & Resets", value: "Claude", action: .claudeQuotaSettings, theme: theme))
         claudeRows.append(navRow("Config folders", value: configFolderCount(.claude), action: .claudeConfigFolders, theme: theme))
         y = addSection("Claude accounts", rows: claudeRows, into: body, y: y, theme: theme)
+        if state.antigravity.isInstalled {
+            y = addSection("Antigravity", rows: [
+                navRow("Config folders", value: configFolderCount(.antigravity), action: .antigravityConfigFolders, theme: theme)
+            ], into: body, y: y, theme: theme)
+        }
         if state.cursor.isInstalled {
             y = addSection("Grok Build", rows: [
                 cursorLabelRow(theme: theme),
@@ -266,7 +271,7 @@ extension AccountSwitcherPanelView {
                 textX = 44
             }
             var rightEdge = width - 12
-            if ![.editRefresh, .diagnostics, .claudeTerminalProfile, .codexConfigFolders, .claudeConfigFolders].contains(action) {
+            if ![.editRefresh, .diagnostics, .claudeTerminalProfile, .codexConfigFolders, .claudeConfigFolders, .antigravityConfigFolders].contains(action) {
                 let chevron = SymbolIconView(frame: .zero, symbol: "chevron.right", color: theme.tertiaryText, pointSize: 10, weight: .bold)
                 tile.place(chevron, x: rightEdge - 8, y: 14, width: 8, height: 12)
                 rightEdge -= 16

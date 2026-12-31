@@ -113,6 +113,7 @@ enum SettingsPanelAction: String {
     case claudeTerminalProfile
     case codexConfigFolders
     case claudeConfigFolders
+    case antigravityConfigFolders
     case styleDetailed
     case styleCompact
     case toggleLaunchAtLogin

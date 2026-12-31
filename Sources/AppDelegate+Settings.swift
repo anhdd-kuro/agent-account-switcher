@@ -70,6 +70,8 @@ extension AppDelegate {
             showConfigFolders(.codex, from: anchor)
         case .claudeConfigFolders:
             showConfigFolders(.claude, from: anchor)
+        case .antigravityConfigFolders:
+            showConfigFolders(.antigravity, from: anchor)
         case .testCelebration:
             Celebration.celebrate([WatchedLimit(key: "test", title: "Codex 5h", remaining: 100)], anchor: statusItem.button?.window?.frame)
         case .toggleReopenOnSameDesktop:
@@ -259,6 +261,21 @@ extension AppDelegate {
     func showCursorLabelEditor(from anchor: NSView) {
         showLocalLabelEditor(label: preferences.cursorDisplayLabel, defaultLabel: "Grok Build", from: anchor) { [weak self] label in
             self?.preferences.cursorDisplayLabel = label
+        }
+    }
+
+    func showAntigravityLabelEditor(id: String, from anchor: NSView) {
+        let defaultLabel: String
+        if let account = antigravity.state.accounts.first(where: { $0.id == id }) {
+            defaultLabel = account.title
+        } else if id == AntigravityAccount.defaultID {
+            defaultLabel = "Antigravity"
+        } else {
+            return
+        }
+        showLocalLabelEditor(label: preferences.antigravityDisplayLabels[id], defaultLabel: defaultLabel, from: anchor) { [weak self] label in
+            self?.preferences.antigravityDisplayLabels[id] = label
+            self?.refreshUI()
         }
     }
 

@@ -12,6 +12,10 @@ extension AccountSwitcherPanelView {
             y = sectionHeader("OpenCode", logo: "logo-opencode", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
             y = buildOpenCodeCard(into: body, y: y, theme: theme)
         }
+        if state.antigravity.isInstalled {
+            y = sectionHeader("Antigravity", logo: "logo-antigravity", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
+            y = buildAntigravityCards(into: body, y: y, theme: theme)
+        }
         guard state.cursor.isInstalled else { return y }
         y = sectionHeader("Grok Build", logo: "logo-cursor", addLabel: nil, add: {}, into: body, y: y + 6, theme: theme)
         return buildCursorCard(into: body, y: y, theme: theme)
@@ -137,6 +141,7 @@ extension AccountSwitcherPanelView {
         let tooltip: String?
         let switchAction: (() -> Void)?
         var actionLabel: String? = nil
+        var windowAccessibilityTitles: [String]? = nil
     }
     private func usageCard(_ card: UsageCard, trailing: [NSButton], divider: Bool, theme: PanelTheme, y: CGFloat) -> NSView {
         let headerHeight: CGFloat = 22
@@ -208,14 +213,16 @@ extension AccountSwitcherPanelView {
             label.toolTip = usageNote
             row.place(label, x: 6, y: rowY + 2, width: contentWidth - 12)
         }
-        for (label, percent, reset) in card.windows {
+        for (index, (label, percent, reset)) in card.windows.enumerated() {
+            let spoken = card.windowAccessibilityTitles.flatMap { index < $0.count ? $0[index] : nil }
             row.addSubview(UsageBarRowView(
                 frame: NSRect(x: 6, y: rowY, width: contentWidth - 12, height: rowHeight),
                 label: label,
                 percent: percent,
                 reset: reset,
                 color: theme.color(PanelTheme.usageTone(for: percent)),
-                theme: theme
+                theme: theme,
+                accessibilityTitle: spoken
             ))
             rowY += rowHeight
         }
@@ -332,6 +339,47 @@ extension AccountSwitcherPanelView {
         )
         body.addSubview(row)
         return row.frame.maxY + 8
+    }
+
+    private func buildAntigravityCards(into body: NSView, y startY: CGFloat, theme: PanelTheme) -> CGFloat {
+        var y = startY
+        let hasAccounts = !state.antigravity.accounts.isEmpty
+        let accounts = hasAccounts
+            ? state.antigravity.accounts
+            : [AntigravityAccount(id: AntigravityAccount.defaultID, title: "Antigravity", folderPath: nil, usage: nil, error: state.antigravity.error)]
+        for (index, account) in accounts.enumerated() {
+            let title = state.antigravityDisplayLabels[account.id] ?? account.title
+            let groups = account.usage?.groups ?? []
+            let multiGroup = groups.count > 1
+            var windows: [(String, Int?, String)] = []
+            var accessibilityTitles: [String] = []
+            for group in groups {
+                let prefix = multiGroup ? group.barPrefix : ""
+                for (short, spoken, window) in [("\(prefix)5h", "\(group.title) 5h", group.fiveHour), ("\(prefix)7d", "\(group.title) 7d", group.weekly)] {
+                    guard let window else { continue }
+                    windows.append((short, window.remainingPercent, MenuBarGlyph.relativeReset(window.resetAt) ?? ""))
+                    accessibilityTitles.append(spoken)
+                }
+            }
+            let detailParts = [account.folderPath, windows.isEmpty ? nil : account.error].compactMap { $0 }.filter { !$0.isEmpty }
+            let tooltip = groups.isEmpty ? account.folderPath : groups.map(\.title).joined(separator: " · ")
+            let note = windows.isEmpty ? (account.error ?? (account.usage == nil ? "Checking usage…" : "No Antigravity limits")) : nil
+            let controlName = (account.isDefault && state.antigravityDisplayLabels[account.id] == nil) ? "Antigravity" : "Antigravity \(title)"
+            let row = usageCard(
+                UsageCard(title: title, detail: detailParts.joined(separator: " · "), isActive: account.isDefault, needsLogin: false,
+                          windows: windows, usageNote: note, tooltip: tooltip, switchAction: nil,
+                          windowAccessibilityTitles: multiGroup ? accessibilityTitles : nil),
+                trailing: accountControls(name: controlName,
+                                          isShown: state.menuBarAntigravityIDs.contains(account.id),
+                                          modeEnabled: true, theme: theme,
+                                          editAlias: hasAccounts ? { [weak self] in self?.actions.editAntigravityLabel(account.id, $0) } : nil,
+                                          setShown: { [weak self] in self?.actions.setAntigravityInMenuBar(account.id, $0) }),
+                divider: index > 0, theme: theme, y: y
+            )
+            body.addSubview(row)
+            y = row.frame.maxY
+        }
+        return y + 8
     }
 
     private func claudeCard(account: ClaudeAccountSummary?, slot: ClaudeUsageImport.Account?, isActive: Bool,

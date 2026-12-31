@@ -5,6 +5,7 @@
 - Show every saved Codex and Claude account in the menu bar, with an on/off switch and an alias per account in the Accounts tab.
 - Read Codex and Claude accounts from extra config folders. `~/.codex` and `~/.claude` followed by `-` or `_` and `work`, `personal`, `01` or `02` load automatically; add others in Settings.
 - Read Claude quota through the Claude Code control protocol instead of the `/usage` command.
+- Read account quotas side by side, up to four at a time per provider.
 - Show OpenCode Go limits from the running OpenCode service, with an optional menu bar item.
 - Rename Cursor to Grok Build.
 - Ignore `CODEX_HOME` and other agent-session variables when a coding agent launches the app, so it keeps reading the default Codex account.

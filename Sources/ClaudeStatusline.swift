@@ -2,17 +2,6 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct ClaudeUsageReading: Codable, Equatable {
-    struct Quota: Codable, Equatable {
-        let remainingPercent: Int
-        let resetAt: Date?
-    }
-
-    let fiveHour: Quota?
-    let weekly: Quota?
-    let observedAt: Date
-}
-
 enum ClaudeStatusline {
     private static let captureFlag = "--claude-statusline"
     private static let forwardFlag = "--claude-statusline-forward"

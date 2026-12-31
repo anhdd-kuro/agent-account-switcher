@@ -21,7 +21,7 @@ extension AppDelegate {
 
     func redeemResetCreditFromPanel(email: String, creditID: String) {
         guard
-            CodexClient.verifiedActiveEmail(in: accounts) == email,
+            CodexAccount.verifiedActiveEmail(in: accounts) == email,
             let account = accounts.first(where: { $0.email == email && $0.isActive }),
             let credit = resetCreditsByEmail[email]?.availableCredits.first(where: { $0.id == creditID })
         else {
@@ -57,7 +57,7 @@ extension AppDelegate {
 
     func redeemResetCredit(account: CodexAccount, credit: ResetCredit) {
         guard !demoMode, !isSwitching, !isRedeemingReset,
-              CodexClient.verifiedActiveEmail(in: accounts) == account.email else { return }
+              CodexAccount.verifiedActiveEmail(in: accounts) == account.email else { return }
 
         closeAccountPanel()
         let label = toolbarLabel(for: account)
@@ -102,7 +102,7 @@ extension AppDelegate {
 
                 await MainActor.run {
                     if let resetSnapshot = verification.resetSnapshot,
-                       CodexClient.verifiedActiveEmail(in: self.accounts) == account.email {
+                       CodexAccount.verifiedActiveEmail(in: self.accounts) == account.email {
                         self.resetCreditsByEmail[account.email] = resetSnapshot
                         self.lastResetCreditsRefreshAt = Date()
                         if verification.creditConfirmed {
@@ -110,7 +110,7 @@ extension AppDelegate {
                         }
                     }
                     if let usageSnapshot = verification.usageSnapshot,
-                       CodexClient.verifiedActiveEmail(in: self.accounts) == account.email {
+                       CodexAccount.verifiedActiveEmail(in: self.accounts) == account.email {
                         self.applyDirectUsage(usageSnapshot, toEmail: account.email)
                         self.lastUpdatedAt = Date()
                         self.lastError = nil

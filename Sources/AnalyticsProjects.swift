@@ -1,5 +1,10 @@
 import Foundation
 
+struct AnalyticsProjectCacheEntry: Codable {
+    let key: String?
+    let checkedAt: Double
+}
+
 /// cwd → `owner/repo` from the git origin remote (spec §3). Thread-safe; results are cached in memory
 /// and persisted through `AnalyticsStore.projects`, re-checked after `ttl`.
 final class AnalyticsProjectResolver {

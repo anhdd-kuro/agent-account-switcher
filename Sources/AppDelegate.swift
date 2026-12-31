@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var isCheckingClaudeProfile = false
     let cursor = CursorUsageController()
     let openCode = OpenCodeUsageController()
+    let antigravity = AntigravityUsageController()
     var codexFolderReadings: [URL: CodexFolderReading] = [:]
     var claudeFolderReadings: [URL: ClaudeFolderAccount] = [:]
     var cursorTimer: Timer?
@@ -175,9 +176,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             cursor.refresh()
             openCode.onChange = { [weak self] in self?.refreshUI() }
             openCode.refresh()
+            antigravity.onChange = { [weak self] in self?.refreshUI() }
+            antigravity.refresh(folders: configFolders(.antigravity))
             cursorTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
                 self?.cursor.refresh()
                 self?.openCode.refresh()
+                self?.refreshAntigravity()
             }
             analytics.refresh()
             analyticsTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.analytics.refresh() }
@@ -294,16 +298,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.global(qos: .utility).async {
             let (completedResult, parsed) = self.commands.listCodexAccounts()
             Task {
-                let status = completedResult.status == 0 && shouldRefreshStatus
+                let refreshActive = completedResult.status == 0 && shouldRefreshStatus
+                let limit = RefreshPolicy.savedQuotaLimit(refreshingActive: refreshActive)
+                async let activeStatus = refreshActive
                     ? await self.codex.fetchStatus(for: parsed) : nil
-                let folderResults = refreshSaved ? self.codex.folderUsage(folders) : [:]
+                let folderResults = refreshSaved ? self.codex.folderUsage(folders, limit: limit) : [:]
                 // A folder's own sign-in stays current; the saved export is only for accounts without one.
                 let folderEmails = Set(folderResults.values.compactMap { result -> String? in
                     if case .success(let reading) = result, reading.usage != nil { return reading.email.lowercased() }
                     return nil
                 })
                 let saved = refreshSaved && completedResult.status == 0
-                    ? self.codex.savedUsage(listing: completedResult.output, skipping: folderEmails, export: self.commands.exportLogins) : nil
+                    ? self.codex.savedUsage(listing: completedResult.output, skipping: folderEmails, limit: limit, export: self.commands.exportLogins) : nil
+                let status = await activeStatus
                 await MainActor.run {
                     self.isRefreshing = false
                     if shouldRefreshStatus { self.isRefreshingResetCredits = false }
@@ -347,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     if let status {
                         self.directUsageSnapshotsByEmail = status.usage
                         if let active = newAccounts.first(where: \.isActive),
-                           CodexClient.verifiedActiveEmail(in: newAccounts) == active.email {
+                           CodexAccount.verifiedActiveEmail(in: newAccounts) == active.email {
                             if let usage = status.usage[active.email] {
                                 self.codexUsageCache.record(usage, for: active)
                             }
@@ -447,6 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !demoMode {
             cursor.refresh()
             openCode.refresh()
+            refreshAntigravity()
         }
     }
 

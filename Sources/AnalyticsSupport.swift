@@ -137,19 +137,6 @@ enum AnalyticsLines {
     }
 }
 
-extension Int {
-    func saturatingAdd(_ other: Int) -> Int {
-        let (sum, overflow) = addingReportingOverflow(other)
-        return overflow ? (other > 0 ? .max : .min) : sum
-    }
-}
-
-extension Sequence {
-    func saturatingSum(_ value: (Element) -> Int) -> Int {
-        reduce(0) { $0.saturatingAdd(value($1)) }
-    }
-}
-
 enum AnalyticsTime {
     /// Parses `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)` into Unix seconds.
     static func parse(_ text: String) -> Double? {

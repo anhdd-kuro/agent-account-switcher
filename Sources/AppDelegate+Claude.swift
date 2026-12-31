@@ -94,11 +94,25 @@ extension AppDelegate {
         refreshUI()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let supported = ClaudeCLI.canReadQuota(using: executable)
-            let results = supported ? profiles.map { account, directory, identity in
-                (account, directory, identity, ClaudeCLI.readQuota(using: executable, account: account,
-                                                                  directory: directory, expectedIdentity: identity))
-            } : []
-            let folderResults = supported ? folders.map { ($0, ClaudeCLI.readFolder(using: executable, directory: $0)) } : []
+            var results: [(ClaudeUsageImport.Account, URL, String?, Result<ClaudeUsageReading, ClaudeError>)] = []
+            var folderResults: [(URL, Result<ClaudeFolderAccount?, ClaudeError>)] = []
+            if supported {
+                // One list, so profiles and extra folders share the same limit.
+                enum Reading {
+                    case profile(ClaudeUsageImport.Account, URL, String?, Result<ClaudeUsageReading, ClaudeError>)
+                    case folder(URL, Result<ClaudeFolderAccount?, ClaudeError>)
+                }
+                let jobs: [() -> Reading] = profiles.map { account, directory, identity in
+                    { .profile(account, directory, identity, ClaudeCLI.readQuota(using: executable, account: account,
+                                                                                 directory: directory, expectedIdentity: identity)) }
+                } + folders.map { folder in { .folder(folder, ClaudeCLI.readFolder(using: executable, directory: folder)) } }
+                for reading in jobs.concurrentMap(limit: RefreshPolicy.quotaLimit, { $0() }) {
+                    switch reading {
+                    case .profile(let account, let directory, let identity, let result): results.append((account, directory, identity, result))
+                    case .folder(let folder, let result): folderResults.append((folder, result))
+                    }
+                }
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRefreshingClaudeQuota = false
@@ -106,7 +120,7 @@ extension AppDelegate {
                     self.refreshUI()
                     return
                 }
-                var errors = supported ? [] : ["Claude Code 2.1.332 or later is required to refresh quotas."]
+                var errors = supported ? [] : [ClaudeCLI.quotaVersionRequirement]
                 for (account, directory, identity, result) in results {
                     guard self.preferences.savedClaudeDirectory(for: account) == directory,
                           self.preferences.savedClaudeProfile(for: account)?.id == identity else { continue }

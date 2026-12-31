@@ -38,6 +38,7 @@ struct ProviderTests {
         try testClaudeTerminalProfile()
         try testClaudeProfileLaunch()
         try testOpenCodeUsage()
+        try testAntigravityUsage()
         print("Provider status tests passed.")
     }
 
@@ -60,8 +61,10 @@ struct ProviderTests {
             *) exit 1 ;;
         esac
         """#
-        try Data(script.utf8).write(to: cli)
+        try Data(script.replacingOccurrences(of: "2.1.332", with: "2.1.331").utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        precondition(!ClaudeCLI.canReadQuota(using: cli.path))
+        try Data(script.utf8).write(to: cli)
         precondition(ClaudeCLI.canReadQuota(using: cli.path))
         let reading = try ClaudeCLI.readQuota(using: cli.path, account: .team, directory: root,
                                               expectedIdentity: "example@example.com:demo").get()
@@ -137,6 +140,85 @@ struct ProviderTests {
         try install(status: "http://127.0.0.1:1")
         let read = try OpenCodeCLI.readUsage(using: cli.path).get()
         precondition(read == usage)
+    }
+
+    private static func testAntigravityUsage() throws {
+        let payload = """
+        {"status":"SUCCESS","command":{"data":{"groups":[
+          {"id":"gemini-models","description":"Google Gemini Models","buckets":[
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.88,"reset_time":"2027-01-01T00:00:00Z"},
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2027-01-10T00:00:00.500Z"}
+          ]},
+          {"id":"3p-models","description":"Claude and GPT models","buckets":[
+            {"id":"3p-5h","window":"5h","remaining_fraction":0.95,"reset_time":"2027-01-01T00:00:00Z"}
+          ]}
+        ]}}}
+        """
+        let usage = AntigravityUsage.parse(Data(payload.utf8))
+        precondition(usage?.groups.count == 2)
+        precondition(usage?.groups[0].title == "Gemini" && usage?.groups[0].fiveHour?.remainingPercent == 88 && usage?.groups[0].weekly?.remainingPercent == 50)
+        precondition(usage?.groups[1].title == "Claude & GPT" && usage?.groups[1].fiveHour?.remainingPercent == 95 && usage?.groups[1].weekly == nil)
+        let later = usage?.current(at: Date(timeIntervalSince1970: 1_799_000_000)) // 2027-01-03
+        precondition(later?.groups.count == 1 && later?.groups[0].fiveHour == nil && later?.groups[0].weekly?.remainingPercent == 50)
+        precondition(AntigravityUsage.parse(Data(#"{"status":"ERROR"}"#.utf8)) == nil)
+        precondition(AntigravityUsage.parse(Data(#"{"error":"unauthorized"}"#.utf8)) == nil)
+        precondition(AntigravityUsage.parse(Data(#"{}"#.utf8)) == nil)
+        precondition(AntigravityUsage.parse(Data(#"{"status":"SUCCESS"}"#.utf8)) == nil)
+        precondition(AntigravityUsage.parse(Data(#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#.utf8))?.isEmpty == true)
+        let edgePayload = """
+        {"status":"SUCCESS","command":{"data":{"groups":[
+          {"id":"gemini-pro","display_name":"Gemini Pro","buckets":[
+            {"window":"5_hour","remaining_fraction":0.95},
+            {"window":"5_hour","remaining_fraction":0.25},
+            {"window":"7_day","remaining_fraction":50},
+            {"window":"7 day","remaining_fraction":0.6}
+          ]},
+          {"id":"gemini-flash","display_name":"Flash","buckets":[
+            {"window":"5hr","remaining_fraction":0.7}
+          ]}
+        ]}}}
+        """
+        let edge = AntigravityUsage.parse(Data(edgePayload.utf8))
+        precondition(edge?.groups.count == 2)
+        precondition(edge?.groups[0].title == "Gemini Pro" && edge?.groups[0].fiveHour?.remainingPercent == 25 && edge?.groups[0].weekly?.remainingPercent == 60)
+        precondition(edge?.groups[1].title == "Flash" && edge?.groups[1].barPrefix == "F" && edge?.groups[1].fiveHour?.remainingPercent == 70)
+        precondition(AntigravityAccount.defaultLabel(for: URL(fileURLWithPath: "/Users/example/.gemini-work")) == "Work")
+        precondition(AntigravityAccount.defaultLabel(for: URL(fileURLWithPath: "/Users/example/.gemini_02")) == "02")
+        precondition(AntigravityAccount.defaultLabel(for: URL(fileURLWithPath: "/Users/example/custom-agy")) == "custom-agy")
+        precondition(AntigravityAccount(id: AntigravityAccount.defaultID, title: "Antigravity", folderPath: nil).menuBarBadge == "A")
+        precondition(AntigravityAccount(id: "/u/.gemini-01", title: "01", folderPath: "~/.gemini-01").menuBarBadge == "1")
+        precondition(AntigravityAccount(id: "/u/.gemini-02", title: "02", folderPath: "~/.gemini-02").menuBarBadge == "2")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workFolder = root.appendingPathComponent(".gemini-work", isDirectory: true)
+        try FileManager.default.createDirectory(at: workFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cli = root.appendingPathComponent("agy")
+        let script = """
+        #!/bin/sh
+        if [ "$HOME" = "\(FileManager.default.homeDirectoryForCurrentUser.path)" ]; then
+          echo 'warning: {not json}' >&2
+          echo '\(payload.replacingOccurrences(of: "\n", with: ""))'
+        elif [ -L "$HOME/.gemini" ]; then
+          echo 'warning: starting up' >&2
+          echo 'Error: Please sign in to view account usage.' >&2
+          exit 1
+        else
+          echo 'unexpected HOME' >&2
+          exit 2
+        fi
+        """
+        try Data(script.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let results = AntigravityCLI.readAll(using: cli.path, folders: [workFolder])
+        precondition(results.count == 2)
+        let firstRead = try results[0].result.get()
+        precondition(firstRead == usage)
+        if case .failure(let error) = results[1].result {
+            precondition(error.localizedDescription == "Sign in with agy to read usage" && error.clearsCachedUsage)
+        } else {
+            preconditionFailure("Expected signed-out message for extra profile")
+        }
     }
 
     private static func testClaudeTerminalProfile() throws {

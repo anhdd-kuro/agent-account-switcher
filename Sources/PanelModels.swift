@@ -35,6 +35,9 @@ struct AccountPanelState: Equatable {
     let cursor: CursorUsageState
     var openCode = OpenCodeUsageState()
     var showsOpenCodeInMenuBar = false
+    var antigravity = AntigravityUsageState()
+    var antigravityDisplayLabels: [String: String] = [:]
+    var menuBarAntigravityIDs: Set<String> = []
     var configFolderCounts: [ConfigFolders.Provider: Int] = [:]
     let menuBarCodexEmails: Set<String>
     let menuBarClaudeAccounts: Set<ClaudeUsageImport.Account>
@@ -68,6 +71,8 @@ struct AccountPanelActions {
     let editCursorLabel: (NSView) -> Void
     let setCodexInMenuBar: (String, Bool) -> Void
     let setOpenCodeInMenuBar: (Bool) -> Void
+    let editAntigravityLabel: (String, NSView) -> Void
+    let setAntigravityInMenuBar: (String, Bool) -> Void
     let showResetCredits: () -> Void
     let redeemResetCredit: (String, String) -> Void
     let selectRouteBProfile: (String) -> Void

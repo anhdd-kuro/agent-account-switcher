@@ -1,5 +1,24 @@
 import Foundation
 
+extension CodexAccount {
+    func applying(_ usage: DirectUsageSnapshot) -> CodexAccount {
+        let hasFiveHourLimit = CodexAccount.hasFiveHourLimit(plan: self.plan, planType: usage.planType ?? self.planType)
+        return CodexAccount(
+            selector: self.selector,
+            email: self.email,
+            plan: self.plan,
+            fiveHourUsage: hasFiveHourLimit && usage.fiveHourReported ? CodexUsageText.direct(usage.fiveHour, weekly: false) : "-",
+            weeklyUsage: usage.weeklyReported ? CodexUsageText.direct(usage.weekly, weekly: true) : "-",
+            fiveHourRemaining: hasFiveHourLimit && usage.fiveHourReported ? usage.fiveHour.remainingPercent : nil,
+            weeklyRemaining: usage.weeklyReported ? usage.weekly.remainingPercent : nil,
+            lastActivity: self.lastActivity,
+            isActive: self.isActive,
+            planType: usage.planType ?? self.planType,
+            configFolder: self.configFolder
+        )
+    }
+}
+
 enum CodexUsageText {
     static func direct(_ window: UsageLimitWindowSnapshot, weekly: Bool) -> String {
         guard let resetAt = window.resetAt else {
